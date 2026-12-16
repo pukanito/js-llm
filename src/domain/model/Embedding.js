@@ -1,5 +1,5 @@
 /**
- * EmbeddingManager.js - STAP 2 VAN DE LLM-PIPELINE: Token naar vector.
+ * Embedding.js - STAP 2 VAN DE LLM-PIPELINE: Token naar vector.
  *
  * WAT DOET DIT BESTAND?
  * Maakt voor elk token in het vocabulaire een "embedding": een rij met `dModel`

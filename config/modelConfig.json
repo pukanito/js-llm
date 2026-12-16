@@ -1,0 +1,6 @@
+{
+  "dModel": 64,
+  "maxVocabSize": 1200,
+  "maxSequenceLength": 100,
+  "bpeMinimalMaxCount": 2
+}

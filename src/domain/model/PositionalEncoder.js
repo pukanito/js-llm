@@ -8,7 +8,7 @@
  * cosinusgolven met verschillende frequenties — elke positie krijgt zo een
  * unieke "handtekening" van golven.
  *
- * WAAROM SINUSGOLVEN? Ze zijn goedkoop te berekenen,uniek per positie, en
+ * WAAROM SINUSGOLVEN? Ze zijn goedkoop te berekenen, uniek per positie, en
  * laten het model relatieve posities zien (afstand tussen posities is altijd
  * weer te geven als een rotatie). Zie GLOSSARY.md onder "Positionele encoding".
  *
@@ -24,7 +24,7 @@
 const BASE = 10000;
 
 /**
- * Precompute de frequentie-termen per dimensie: rate[i] = 1 / BASE^(2*floor(i/2)/dModel).
+ * Precompute de frequentie-termen per dimensie: rate[i] = 1 / BASE^(i/dModel).
  * Eenmalige berekening i.p.v. per (pos, i)-paar, wat de code significant vereenvoudigt
  * en Math.pow-aanroepen reduceert van O(maxLen * dModel) naar O(dModel / 2).
  */
@@ -32,7 +32,7 @@ function computeRates(dModel) {
     const rates = new Array(dModel);
     for (let i = 0; i < dModel; i += 2) {
         // Beide dimensies van het paar (2k en 2k+1) delen dezelfde exponent.
-        const rate = 1 / Math.pow(BASE, i / dModel); // i/2 * 2 = i
+        const rate = 1 / Math.pow(BASE, i / dModel);
         rates[i] = rate;
         rates[i + 1] = rate;
     }
@@ -60,7 +60,7 @@ export function createPositionalEncoding(maxSequenceLength, dModel) {
     for (let pos = 0; pos < maxSequenceLength; pos++) {
         pe[pos] = new Array(dModel);
         for (let i = 0; i < dModel; i += 2) {
-            const phase = pos * rates[i]; // positie * frequentie-terim
+            const phase = pos * rates[i]; // positie * frequentie-term
             pe[pos][i] = Math.sin(phase);     // even dimensie  -> sin
             pe[pos][i + 1] = Math.cos(phase); // oneven dimensie -> cos
         }

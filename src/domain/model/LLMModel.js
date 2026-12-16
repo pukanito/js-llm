@@ -1,5 +1,5 @@
 /**
- * Model.js - STAP 4 VAN DE LLM-PIPELINE: De eigenlijke "hersenen".
+ * LLMModel.js - STAP 4-6 VAN DE LLM-PIPELINE: de eigenlijke "hersenen".
  *
  * WAT DOET DIT BESTAND?
  * Eén enkel lineair laagje (gewichten + bias) dat de input-vector
@@ -13,8 +13,9 @@
  * met een (hypothetisch) getraind model.
  */
 
-// Gebruikt MathUtils voor lineaire algebra
-import { matrixMultiply, addVectors, softmax } from './MathUtils.js';
+// Gebruikt de domein-math-module voor lineaire algebra
+import { matrixMultiply, addVectors } from '../math/Matrix.js';
+import { softmax } from '../math/Softmax.js';
 
 
 export class LLMModel {
@@ -34,11 +35,11 @@ export class LLMModel {
 
         // Initialiseer gewichten W: [dModel x vocabSize] -> Dit is de mapping naar alle tokens
         // Initialiseer bias B: [1 x vocabSize]
-        const weightDim = dModel; 
+        const weightDim = dModel;
         const outputDim = vocabSize;
 
         // Gewichten (W) initialiseren met kleine willekeurige waarden
-        this.weights = Array(weightDim).fill(0).map(() => 
+        this.weights = Array(weightDim).fill(0).map(() =>
             Array(outputDim).fill(0).map(() => (Math.random() * 0.2) - 0.1)
         );
 
@@ -71,12 +72,12 @@ export class LLMModel {
         if (!logitsMatrix) return { logits: null, probabilities: null };
 
         // 2. Voeg bias toe (broadcasted over alle sequenties)
-        const logitsWithBias = logitsMatrix.map(row => 
+        const logitsWithBias = logitsMatrix.map(row =>
             addVectors(row, this.bias)
         );
 
         // 3. Pas Softmax toe om waarschijnlijkheden te krijgen
-        const probabilitiesMatrix = logitsWithBias.map(row => 
+        const probabilitiesMatrix = logitsWithBias.map(row =>
             softmax(row)
         );
 

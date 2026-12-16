@@ -1,13 +1,13 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert';
-import { createPositionalEncoding, testPositionalEncoding } from '../src/PositionalEncoder.js';
+import { createPositionalEncoding, testPositionalEncoding } from '../../src/domain/model/PositionalEncoder.js';
 
-describe('PositionalEncoder', () => {
+describe('PositionalEncoder (domain/model)', () => {
 
     test('PE at position 0 should be [0, 1, 0, 1, ...]', () => {
         const dModel = 8;
         const pe = createPositionalEncoding(5, dModel);
-        
+
         // Check first position (index 0)
         for (let i = 0; i < dModel; i += 2) {
             assert.ok(Math.abs(pe[0][i]) < 1e-10, `sin(0) at dim ${i} should be 0, got ${pe[0][i]}`);

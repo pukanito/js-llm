@@ -1,0 +1,60 @@
+/**
+ * Matrix.js - WISKUNDIGE BOUWSTENEN VOOR LINEAIRE ALGEBRA.
+ *
+ * WAT DOET DIT BESTAND?
+ * Dit bestand bevat de kleine, pure bouwstenen waarmee het model rekent:
+ * matrixvermenigvuldiging (de kern van elk neuraal netwerk) en vectors
+ * optellen. Softmax en cross-entropy staan elders, omdat dat ML-domein-
+ * concepten zijn (zie `domain/math/Softmax.js` en `domain/model/Loss.js`).
+ *
+ * ALLE FUNCTIES ZIJ PUUR: dezelfde input geeft altijd dezelfde output, en ze
+ * hebben geen neveneffecten. Dat maakt ze makkelijk te testen.
+ *
+ * THEORIE: zie docs/GLOSSARY.md onder "Logits" en "Matrixvermenigvuldiging".
+ */
+
+/**
+ * Voert matrixvermenigvuldiging uit (A @ B).
+ * @param {Array<Array<number>>} A - De eerste matrix [m x k].
+ * @param {Array<Array<number>>} B - De tweede matrix [k x n].
+ * @returns {Array<Array<number>> | null} Het resultaatmatrix [m x n].
+ */
+export function matrixMultiply(A, B) {
+    const m = A.length;
+    const k_A = A[0] ? A[0].length : 0;
+    const k_B = B.length;
+    const n = B[0] ? B[0].length : 0;
+
+    if (k_A !== k_B) {
+        console.error("Fout: De inner product dimensies matchen niet.");
+        return null;
+    }
+
+    // Initialiseer resultaatmatrix [m x n] met nullen
+    const C = Array(m).fill(0).map(() => Array(n).fill(0));
+
+    for (let i = 0; i < m; i++) {
+        for (let j = 0; j < n; j++) {
+            let sum = 0;
+            for (let l = 0; l < k_A; l++) {
+                sum += A[i][l] * B[l][j];
+            }
+            C[i][j] = sum;
+        }
+    }
+    return C;
+}
+
+/**
+ * Voegt twee vectoren element-wise op.
+ * @param {Array<number>} v1 - De eerste vector.
+ * @param {Array<number>} v2 - De tweede vector.
+ * @returns {Array<number> | null} De somvector, of null als dimensies verschillen.
+ */
+export function addVectors(v1, v2) {
+    if (v1.length !== v2.length) {
+        console.error("Fout: Vectoren hebben verschillende lengtes.");
+        return null;
+    }
+    return v1.map((val, index) => val + v2[index]);
+}

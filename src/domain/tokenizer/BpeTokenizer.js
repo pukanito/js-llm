@@ -1,5 +1,5 @@
 /**
- * Tokenizer.js - STAP 1 VAN DE LLM-PIPELINE: Tokenisatie met BPE.
+ * BpeTokenizer.js - STAP 1 VAN DE LLM-PIPELINE: Tokenisatie met BPE.
  *
  * WAT DOET DIT BESTAND?
  * Een taalmodel "ziet" geen letters of woorden, maar *tokens* — kleine stukjes tekst.
@@ -10,15 +10,20 @@
  * WAAROM? Zo leert het model automatisch welke lettercombinaties belangrijk zijn,
  * zonder dat iemand hem handmatig een woordenboek hoeft te geven.
  *
- * THEORIE: zie GLOSSARY.md ("BPE", "Tokenisatie", "Vocabulaire") en LLM_Theory.md.
+ * DOMEIN-ROL: dit is een kern-algoritme van het tokenizer-domein.
+ * De output (het vocabulaire) wordt verpakt in een `Vocabulary`-object,
+ * zodat andere lagen niet met ruwe arrays werken.
+ *
+ * THEORIE: zie docs/GLOSSARY.md ("BPE", "Tokenisatie", "Vocabulaire") en docs/LLM_Theory.md.
  */
+import { Vocabulary } from './Vocabulary.js';
+
 class BPETokenizer {
 
   constructor(corpus, maxTokenSetSize) {
     this.maxTokenSetSize = maxTokenSetSize;
-    console.log("🚀 Initialisatie van BPE Tokenizer...");
     this.initialTokenSet = new Set(corpus);
-    console.log(`   -> Initial Vocabulary (Karakters): ${[...this.initialTokenSet].map((s) => `'${s}'`).join(', ')}`);
+    this.vocabulary = null;
   }
 
   /**
@@ -70,7 +75,7 @@ class BPETokenizer {
    * voeg het meest frequente paar samen tot één nieuw token, en ga door totdat
    * het vocabulaire `maxTokenSetSize` bereikt of er geen nuttige paren meer zijn.
    *
-   * NA AFRONDING staat het eindresultaat in `this.finalTokenSet` (een ARRAY;
+   * NA AFRONDING staat het eindresultaat in `this.vocabulary` (een `Vocabulary`-object;
    * gebruik daarvoor `getTokenIndex()` / `hasToken()` — die zijn Map-achtig).
    *
    * @param {string} corpus - De trainingstekst.
@@ -102,19 +107,18 @@ class BPETokenizer {
       console.log(`   => Merge: "${bestPair}" (Frequentie: ${maxCount})`);
       console.log(`   => Tokens: ${[...currentTokens].map((s) => `'${s}'`).join(', ')}`);
     }
-    this.finalTokenSet = currentTokens;
+    this.vocabulary = new Vocabulary(currentTokens);
     console.log("\n✅ Tokenizer Training Voltooid!");
   }
 
   /**
    * Geeft de vocabulaire-index van een token, of -1 als het onbekend is.
-   * Dit is de veilige vervanging van `finalTokenSet.get()` — arrays hebben
-   * geen `.get()`, maar `indexOf()` levert precies de gewenste index.
+   * Dit is de veilige API — via het `Vocabulary`-domeinobject.
    * @param {string} token - Het token waar de voor naar gezocht wordt.
    * @returns {number} De positie in het vocabulaire, of -1.
    */
   getTokenIndex(token) {
-    return this.finalTokenSet.indexOf(token);
+    return this.vocabulary ? this.vocabulary.indexOf(token) : -1;
   }
 
   /**
@@ -123,7 +127,15 @@ class BPETokenizer {
    * @returns {boolean} true als het token bekend is.
    */
   hasToken(token) {
-    return this.finalTokenSet.includes(token);
+    return this.vocabulary ? this.vocabulary.has(token) : false;
+  }
+
+  /**
+   * Geeft het (geleerde) vocabulaire als domeinobject terug.
+   * @returns {Vocabulary} Het vocabulary, of null als er nog niet getraind is.
+   */
+  getVocabulary() {
+    return this.vocabulary || null;
   }
 
   /**
