@@ -33,42 +33,46 @@ De pipeline doorloopt acht stappen, die je terugvindt in de domein-laag:
 | 2 | Tokens → vectoren (embeddings, 64 dimensies) | `domain/model/Embedding.js` |
 | 3 | Posities → sinusgolfvectoren | `domain/model/PositionalEncoder.js` |
 | 4 | Embedding + positie-vector optellen → input X | `domain/model/InputTensor.js` |
-| 5 | X → attention (Q/K/V, causaal masker) → residual X + O | `domain/model/Attention.js` |
-| 6 | X_attn → ruwe scores (logits) via matrixvermenigvuldiging | `domain/model/LLMModel.js` |
+| 5 | X → transformer-blok: LN₁ → attention (Q/K/V, causaal masker) → residual → LN₂ → feed-forward (W₁ → GELU → W₂) → residual → h₂ | `domain/model/TransformerBlock.js` |
+| 6 | h₂ → ruwe scores (logits) via matrixvermenigvuldiging | `domain/model/LLMModel.js` |
 | 7 | Scores → waarschijnlijkheden (softmax) | `domain/math/Softmax.js` |
 | 8 | Beoordeling: cross-entropy loss op next-token-doel | `domain/model/Loss.js` |
 
 > ℹ️ **Twee modi:** `npm run train` voert de volledige **leer-lus** uit:
 > backpropagation + optimizer (SGD of Adam) over het corpus, met als doel
 > *next-token prediction*.
-> Je ziet de cross-entropy loss dalen van ~6.70 naar ~5.55 (run 4; de
-> training stopte via early stopping rond epoch 23, beste model: epoch 8)
+> Je ziet de cross-entropy loss dalen van ~6.70 naar ~5.33 (run 5; de
+> training stopte via early stopping rond epoch 20, beste model: epoch 5)
 > en de embeddings, het outputlaag-gewicht
-> (W, b) én de attention-gewichten (Wq, Wk, Wv) end-to-end worden aangepast. Het resultaat wordt opgeslagen in
+> (W, b), de attention-gewichten (Wq, Wk, Wv) én het transformer-blok
+> (LN₁/LN₂ γ/β en feed-forward W₁/W₂) end-to-end worden aangepast. Het resultaat wordt opgeslagen in
 > `models/trainedModel.json` (gitignore'd).
 >
 > `npm start` toont de *forward pass*: bestaat dat bestand, dan gebruikt de
-> pipeline het **getrainde model** (vocabulaire, embeddings, W, b en
-> attention-gewichten uit JSON). Bestaat het niet, dan valt alles terug op
-> willekeurige gewichten (structurele demo — het model leert dan nog niet).
+> pipeline het **getrainde model** (vocabulaire, embeddings, W, b en het
+> transformer-blok uit JSON). Bestaat het niet (of is het ouder dan versie 3),
+> dan valt alles terug op willekeurige gewichten (structurele demo — het model
+> leert dan nog niet).
 > De loss-meting is in beide modi next-token cross-entropy — dezelfde schaal
 > als tijdens training — dus met het geladen model zie je de gepoold
-> testtekst-loss (7 onziene teksten) rond ~5.72 (getraind), tegen ~6.70
-> (willekeurig, ≈ ln(vocabulaire)). De ~5.55 uit de trainingsrun is de
+> testtekst-loss (7 onziene teksten) rond ~5.78 (getraind), tegen ~6.70
+> (willekeurig, ≈ ln(vocabulaire)). De ~5.33 uit de trainingsrun is de
 > *corpus*-loss, een andere meting dan die op de testteksten.
 
 ## 🎓 Training (backpropagation + optimizer)
 
 `src/train.js` draait de volledige leer-lus:
 
-1. **Vooruit** — per epoch: tokens → embeddings → attention (X + O) → logits →
+1. **Vooruit** — per epoch: tokens → embeddings → transformer-blok
+   (LN₁ → attention → residual → LN₂ → feed-forward → residual) → logits →
    softmax → loss.
 2. **Terug** — `Backpropagation.js` rekent de gradiënten: dW, db, de
-   attention-gradiënten dWq/dWk/dWv en de foutstroom dX die terugvloeit naar de
-   embeddings.
+   attention-gradiënten dWq/dWk/dWv, de feed-forward-gradiënten dW₁/dW₂ en
+   de LayerNorm-gradiënten dγ₁/dβ₁/dγ₂/dβ₂, plus de foutstroom dX die terugvloeit
+   naar de embeddings.
 3. **Stap** — `optimizer/SGD.js` (θ ← θ − lr · ∇θ) of `optimizer/Adam.js`
-   (adaptieve stapgrootte per parameter) voor embeddings, W, b én de
-   attention-gewichten.
+   (adaptieve stapgrootte per parameter) voor embeddings, W, b én het volledige
+   transformer-blok.
 
 Details:
 
@@ -112,10 +116,13 @@ neural-js/
 │   │   │   ├── Embedding.js     ← Stap 2: token → embedding-vector
 │   │   │   ├── PositionalEncoder.js ← Stap 3: positie-encoding
 │   │   │   ├── InputTensor.js   ← Stap 4: X = E + PE (input-tensor)
+│   │   │   ├── LayerNorm.js     ← Stap 5: laagnormalisatie (γ/β per positie)
 │   │   │   ├── Attention.js     ← Stap 5: self-attention (Q/K/V, causaal masker)
+│   │   │   ├── FeedForward.js   ← Stap 5: niet-lineaire verborgen laag (GELU)
+│   │   │   ├── TransformerBlock.js ← Stap 5: pre-LN-blok-orkestratie (stap C)
 │   │   │   ├── LLMModel.js      ← Stap 6-7: forward pass (output-head)
 │   │   │   ├── Loss.js          ← Stap 8: cross-entropy (ML-concept)
-│   │   │   └── Backpropagation.js ← Gradiënten dW, db, dX + dWq/dWk/dWv (backprop)
+│   │   │   └── Backpropagation.js ← Gradiënten dW, db, dX + dWq/dWk/dWv + dW₁/dW₂ + dγ/dβ (backprop)
 │   │   ├── optimizer/
 │   │   │   ├── SGD.js           ← Parameter-updates: θ ← θ − lr·∇θ (stateless)
 │   │   │   └── Adam.js          ← Adaptieve stapgrootte per parameter (met state)
@@ -137,6 +144,9 @@ neural-js/
     │   ├── InputTensor.test.js
     │   ├── Matrix.test.js
     │   ├── Attention.test.js       ← Causaal masker + numerieke gradient-check
+    │   ├── LayerNorm.test.js       ← Normalisatie-eigenschappen + gradient-check (dΓ/dβ/dX)
+    │   ├── FeedForward.test.js     ← GELU-eigenschappen + gradient-check (dW₁/dW₂/dX)
+    │   ├── TransformerBlock.test.js ← Blok-vorm, reproduceerbaarheid, causaliteit, identiteits-blok
     │   ├── Backpropagation.test.js ← Numerieke gradient-check (centrale differenties)
     │   ├── SGD.test.js
     │   ├── Adam.test.js         ← Sign-stap, bias-correctie, state-bewaring
@@ -176,9 +186,10 @@ Het project is bewust simplistisch. Dit zijn natuurlijke vervolgstappen:
 3. ~~Groter corpus~~ ✅ *gedaan:* corpus ~3× (15,4 KB, 75 segmenten):
    Aethel-vervolgen + twee zelfstandige verhalen, plus een bevroren suite van
    7 onziene testteksten (`testTexts` in data/corpus.json).
-4. **Niet-lineaire hidden laag** — de huidige head is puur lineair; een
-   verborgen niet-lineaire laag (met LayerNorm en eventueel multi-head
-   attention) maakt het model machtiger.
+4. ~~Niet-lineaire hidden laag~~ ✅ *gedaan (stap C):* pre-LN transformer-blok
+   (`TransformerBlock.js`) met LayerNorm (`LayerNorm.js`) en een niet-lineaire
+   verborgen feed-forward-laag met GELU (`FeedForward.js`, `dHidden: 128`).
+   Multi-head attention blijft open.
 5. **Next-token generatie** — laat het model na training tekst genereren
    (greedy of met temperature-sampling). De getrainde artifacts
    (`model` + `embeddings`) worden al door `trainModel` teruggegeven.
@@ -188,12 +199,13 @@ Het project is bewust simplistisch. Dit zijn natuurlijke vervolgstappen:
 
 ## 📉 De loss verder verlagen
 
-Huidig niveau (run 4: Adam + mini-batches + early stopping + 3× corpus; seed 42):
-corpus-loss **5.55**, gepoold testtekst-loss **5.72**, beste validatie-loss
-**6.26** (epoch 8). Het toevalsniveau is ln(813) ≈ **6.70** — het model zit
-~1 nat onder toevalsniveau, maar de validatie-loss piekt al op epoch 8
-(overfitting): early stopping stopte rond epoch 23. Er zit dus veel ruimte
-omlaag — vooral via architectuur (stap C). Gerangschikt naar *impact × moeite*:
+Huidig niveau (run 5: Adam + mini-batches + early stopping + 3× corpus +
+transformer-blok/stap C; seed 42): corpus-loss **5.33**, gepoold testtekst-loss
+**~5.78**, beste validatie-loss **6.27** (epoch 5). Het toevalsniveau is ln(813)
+≈ **6.70** — het model zit ~0,9 nat onder toevalsniveau. Het transformer-blok
+heeft de capaciteit verhoogd (corpus-loss daalt verder dan run 4: 5.55), maar
+de generalisatie blijft gelijk: het kleine corpus is de bindende beperking.
+Gerangschikt naar *impact × moeite*:
 
 ### A. Meer data — ✅ *gedaan:* corpus ~3× (run 4)
 Het model leert geen patronen die er niet staan. Het corpus (was ~5,4 KB, één
@@ -248,14 +260,37 @@ early stopping stopte rond epoch 33 en zette dat model terug). Vóór B:
 is nagenoeg gelijk, maar de testtekst-loss is **0.39 lager**: het model
 generaliseert meetbaar beter.
 
-### C. Architectuur — het uitgestelde "niet-lineaire" item
-- **Niet-lineaire hidden laag** (ReLU/GELU): de huidige head is puur lineair
-  en kan geen complexe interacties tussen tokens leren.
-- **LayerNorm**: stabiliseert de training en maakt hogere lr's mogelijk.
-- **Multi-head attention**: meerdere Q/K/V-sets = meerdere manieren om
-  naar context te kijken.
-- **Weight tying** (embeddings ↔ output-head delen): minder parameters,
-  vaak sterker op een klein corpus.
+### C. Architectuur — ✅ *gedaan:* pre-LN transformer-blok (niet-lineaar + LayerNorm)
+De head is niet langer puur lineair. Elk segment gaat nu door één
+**pre-LN transformer-blok** (`TransformerBlock.js`):
+
+```
+x → LN₁ → attention (Q/K/V) → +x (residual) = h₁
+  → LN₂ → W₁ → GELU → W₂ → +h₁ (residual) = h₂ → head (logits)
+```
+
+- **Niet-lineaire hidden laag** (`FeedForward.js`): `dModel → dHidden (128) →
+  GELU → dModel`. GELU (in plaats van ReLU) is een *gladde* knie — elegante
+  gradiënt overal, stabieler trainen. "Position-wise": elke positie apart
+  verwerkt (de attention verzamelt context, de FFN verwerkt die).
+- **LayerNorm** (`LayerNorm.js`, pre-LN): fixt vóór elke sublaag de schaal per
+  positie-vector (γ=1/β=0 init, leerbaar). Het residual-pad blijft een schoon
+  identiteitspad — de "Pre-LN" standaard (Xiong et al. 2020), trainbaarder met
+  Adam dan post-LN.
+- **Backpropagation** (`Backpropagation.js`): toegevoegd `computeFeedForwardGradients`
+  (dW₁, dW₂) en `computeLayerNormGradients` (dγ, dβ), allebei met numerieke
+  gradient-checks (`FeedForward.test.js`, `LayerNorm.test.js`).
+- **Artifact versie 3** (`ModelRepository.js`): slaat `dHidden`, `layerNorm1/2`
+  en `feedForward` op; v1/v2-artefacten worden met hertrain-hint geweigerd.
+
+- *Resultaat (run 5: A + B + D + C; seed 42, dezelfde config als run 4):*
+  corpus-loss **5.33** (run 4: 5.55 — het model *past* de corpus nu beter,
+  meer capaciteit), maar de gepoold testtekst-loss bleef **~5.78** (run 4:
+  5.72) en de validatie-piek kwam *vroeger* (epoch 5 i.p.v. 8). De extra
+  capaciteit werd dus voornamelijk voor **memorisie** gebruikt, niet voor
+  generalisatie — met het huidige (kleine) corpus is de data weer de bindende
+  beperking, niet de architectuur.
+- **Multi-head attention** en **weight tying** blijven open (zie hierboven).
 
 ### D. Fijnafstemming — kleiner effect
 - `dModel` (64 → 128), `bpeMinimalMaxCount` en de vocabulairegrootte
@@ -271,19 +306,25 @@ generaliseert meetbaar beter.
    zichtbaar en early stopping lost het op.
 2. ~~**A** (corpus)~~ ✅ *gedaan* — data is het uiteindelijke plafond: het
    corpus is ~3× groter (run 4).
-3. **C** (hidden laag + LayerNorm) — de volgende stap: het overfitting-signaal
-   uit A (validatie-piek op epoch 8) zegt dat het model meer *capaciteit met
-   regulatie* nodig heeft om de grotere dataset te benutten. Het ontwerp staat
-   uitgewerkt (pre-LN-blok: LN → attention → residual → LN → W₁ → GELU → W₂ →
-   residual → head; `dHidden: 128`; artifact-versie 3) — de implementatie is
-   de eerstvolgende geplande stap en wacht op groen licht.
+3. ~~**C** (hidden laag + LayerNorm)~~ ✅ *gedaan* — het pre-LN transformer-blok
+   is geïmplementeerd en getraind (run 5). Het overfitting-signaal uit A was
+   reëel: het blok vergroot de capaciteit (corpus-loss 5.55 → 5.33), maar op
+   het huidige kleine corpus werd die capaciteit vooral voor memorisie gebruikt
+   — de generalisatie (gepoold test-loss ~5.78) bleef gelijk en de validatie-piek
+   kwam zelfs iets eerder. Lessen voor erna: **D** (fijnafstemming: lager
+   vocabulaire, regulatie, of nog meer data) is nu de bindende bottleneck.
 
 De verwachting is deels uitgekomen: B + D leverde (run 3, oud corpus)
 corpus-loss 4.87 en testtekst-loss 5.31 — significant beter dan vóór B.
 A (run 4) leverde het data-plafond, maar liet de absolute loss *stijgen*
 omdat het vocabulaire 2,2× groter werd (hoger toevalsniveau) — en onthulde
-snelle overfitting. A + B + C samen → haalbaar richting 2.5–3.5, mits C de
-capaciteitskloof oplost.
+snelle overfitting. C (run 5) leverde wél de capaciteit (corpus-loss 5.33),
+maar de verwachting van 2.5–3.5 **is niet uitgekomen**: op het kleine corpus
+werd de extra capaciteit vooral voor memorie gebruikt (gepoold test-loss
+bleef ~5.78, validatie-piek verschoof naar epoch 5). De conclusie: het
+capaciteitsplafond is opgeheven, maar het *dataplaafond* blijft bindend —
+daarom is nu D (fijnafstemming/data/regulatie) de volgende bottleneck, niet
+de architectuur.
 
 > ⚠️ **Les uit het experiment:** 300 epochs (i.p.v. 200) liet de corpus-loss
 > dalen (4.83 → 4.63) maar de testtekst-loss *stijgen* (5.70 → 6.03, erger

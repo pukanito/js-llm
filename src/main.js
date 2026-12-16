@@ -34,10 +34,18 @@ async function main() {
     const data = await loadJson('data/corpus.json');
 
     // Het getrainde model laden (indien aanwezig): `npm run train` slaat het
-    // op via ModelRepository. Bestaat het niet → pipeline valt terug op
+    // op via ModelRepository. Bestaat het niet (of is het een oud formaat,
+    // bv. vóór de transformer-blok-uitbreiding) → pipeline valt terug op
     // willekeurige initialisatie (structuur-demo).
     const modelPath = resolve(__dirname, '..', config.modelPath ?? 'models/trainedModel.json');
-    let trainedModel = await loadTrainedModel(modelPath);
+    let trainedModel = null;
+    try {
+        trainedModel = await loadTrainedModel(modelPath);
+    } catch (err) {
+        console.warn(`⚠️  Het opgeslagen model kon niet geladen worden: ${err.message}`);
+        console.warn("   → Overgeschakeld naar willekeurige initialisatie. Hertrain met `npm run train`.");
+        trainedModel = null;
+    }
     if (trainedModel && trainedModel.dModel !== config.dModel) {
         console.warn(`⚠️  Getraind model heeft dModel=${trainedModel.dModel}, maar de config zegt dModel=${config.dModel} — overgeschakeld naar willekeurige initialisatie. Hertrain met \`npm run train\`.`);
         trainedModel = null;
@@ -47,6 +55,7 @@ async function main() {
         corpus: data.corpus,
         testTexts: data.testTexts,
         dModel: config.dModel,
+        dHidden: config.dHidden ?? 128,
         maxSequenceLength: config.maxSequenceLength,
         maxVocabSize: config.maxVocabSize,
         bpeMinimalMaxCount: config.bpeMinimalMaxCount,

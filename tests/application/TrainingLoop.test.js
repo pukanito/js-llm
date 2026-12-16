@@ -59,13 +59,70 @@ describe('TrainingLoop (application)', () => {
         assert.strictEqual(result.testResults.length, 1, 'Eén meting per testtekst');
         // "de" en "bal" komen voor in het corpus → bekende targets → finite loss.
         assert.ok(Number.isFinite(result.testLoss), `Test-loss finite, kreeg ${result.testLoss}`);
-        // Attention-artifact (v2): drie vierkante matrices [dModel × dModel].
+        // Attention-artifact (v2+): drie vierkante matrices [dModel × dModel].
         assert.ok(result.attentionWeights, 'Attention-gewichten teruggegeven');
         for (const name of ['wq', 'wk', 'wv']) {
             const matrix = result.attentionWeights[name];
             assert.ok(Array.isArray(matrix), `${name}: matrix teruggegeven`);
             assert.strictEqual(matrix.length, 8, `${name}: rij-lengte = dModel`);
             assert.ok(matrix.every(row => row.length === 8), `${name}: kolom-lengte = dModel`);
+        }
+
+        // Transformer-blok (v3, stap C): LN₁/LN₂ (γ/β per laag) + feed-forward
+        // W₁ [dModel × dHidden], W₂ [dHidden × dModel]. dHidden default 128.
+        assert.ok(result.block, 'Transformer-blok teruggegeven');
+        assert.ok(result.block.layerNorm1 && result.block.layerNorm2, 'LayerNorm-parameters teruggegeven');
+        assert.strictEqual(result.block.layerNorm1.gamma.length, 8, 'LN₁ γ: lengte = dModel');
+        assert.strictEqual(result.block.layerNorm1.beta.length, 8, 'LN₁ β: lengte = dModel');
+        assert.strictEqual(result.block.layerNorm2.gamma.length, 8, 'LN₂ γ: lengte = dModel');
+        assert.strictEqual(result.block.layerNorm2.beta.length, 8, 'LN₂ β: lengte = dModel');
+        // Na training zijn γ/β bijgewerkt door de optimizer (niet meer exact de
+        // initwaarde γ=1/β=0), maar ze moeten finite blijven en nabij de init
+        // hangen: LayerNorm mag niet divergeren. (De exacte initwaarden
+        //  γ=1/β=0 worden apart gecontroleerd in de domein-tests.)
+        for (const gamma of [result.block.layerNorm1.gamma, result.block.layerNorm2.gamma]) {
+            assert.ok(gamma.every(v => Number.isFinite(v)), 'γ: alle waarden finite');
+            assert.ok(gamma.every(v => v > 0.5 && v < 2), 'γ: nabij initwaarde 1 (geen divergentie)');
+        }
+        for (const beta of [result.block.layerNorm1.beta, result.block.layerNorm2.beta]) {
+            assert.ok(beta.every(v => Number.isFinite(v)), 'β: alle waarden finite');
+            assert.ok(beta.every(v => v > -1 && v < 1), 'β: nabij initwaarde 0 (geen divergentie)');
+        }
+        assert.strictEqual(result.block.feedForward.w1.length, 8, 'W₁: rij-lengte = dModel');
+        assert.ok(result.block.feedForward.w1.every(row => row.length === 128), 'W₁: kolom-lengte = dHidden (default 128)');
+        assert.strictEqual(result.block.feedForward.w2.length, 128, 'W₂: rij-lengte = dHidden');
+        assert.ok(result.block.feedForward.w2.every(row => row.length === 8), 'W₂: kolom-lengte = dModel');
+        // Backwards-compat: attentionWeights is een shortcut naar block.attention.
+        assert.strictEqual(result.attentionWeights, result.block.attention, 'attentionWeights = shortcut naar block.attention');
+    });
+
+    test('dHidden: aangepaste grootte + ongeldige waarde → fail-fast', () => {
+        const base = {
+            corpus,
+            testTexts: ["de bal"],
+            dModel: 8,
+            maxSequenceLength: 20,
+            maxVocabSize: 25,
+            bpeMinimalMaxCount: 2,
+            epochs: 2,
+            learningRate: 0.5,
+            seed: 5
+        };
+
+        // Geldige dHidden: het blok bouwt met de opgegeven verborgen grootte.
+        const geldig = trainModel({ ...base, dHidden: 16 });
+        assert.strictEqual(geldig.block.feedForward.w1[0].length, 16, 'dHidden=16: W₁-verborgen grootte');
+
+        // Ongeldige dHidden: fail-fast met netjes fail-resultaat (geen crash).
+        const originalError = console.error;
+        console.error = () => {};
+        try {
+            const nul = trainModel({ ...base, dHidden: 0 });
+            assert.ok(Number.isNaN(nul.finalLoss), 'dHidden=0: fail-resultaat');
+            const fractie = trainModel({ ...base, dHidden: 3.5 });
+            assert.ok(Number.isNaN(fractie.finalLoss), 'dHidden=3.5: fail-resultaat');
+        } finally {
+            console.error = originalError;
         }
     });
 

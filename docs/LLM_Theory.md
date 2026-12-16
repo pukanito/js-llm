@@ -4,11 +4,11 @@
 graph TD
     A["Tekst Invoer"] --> B("Tokenisatie")
     B --> C{"Embeddings + PE"}
-    C --> D["Self-Attention (Q/K/V, causaal masker) + Residual X+O"]
+    C --> D["Transformer-blok: LN₁ → Self-Attention (Q/K/V, causaal masker) → + residual → LN₂ → Feed-forward (W₁ → GELU → W₂) → + residual"]
     D --> E("LLM Model Forward Pass")
     E --> F("Logits & Softmax")
     F --> G["Antwoord (Probabilistische Output)"]
-    G -. "backprop: ∇L t.o.v. W, b, E, Wq, Wk, Wv" .-> H["SGD-update: θ ← θ − lr·∇θ"]
+    G -. "backprop: ∇L t.o.v. W, b, E, Wq, Wk, Wv, W₁, W₂, γ, β" .-> H["SGD/Adam-update: θ ← θ − lr·∇θ"]
     H -. "volgende epoch" .-> C
 ```
 
@@ -24,7 +24,11 @@ Dit document beschrijft de kernconcepten van een Large Language Model, specifiek
 | **Embeddings** | Een vectorrepresentatie voor elk token; dit is de semantische betekenis in de laag $D_{model}$. | `src/domain/model/Embedding.js` | ✅ Geïmplementeerd |
 | **Positional Encoding (PE)** | Omdat Transformers geen inherente volgorde hebben, wordt positionele informatie via sinus/cosinus functies toegevoegd aan de embeddings. | `src/domain/model/PositionalEncoder.js` | ✅ Geïmplementeerd |
 | **Self-Attention** | Elke positie projecteert zich via $W_q, W_k, W_v$ naar Query/Key/Value; scores $QK^T/\sqrt{d}$ (causaal gemaskeerd) via softmax tot gewogen som van Values. Residual: $X_{attn} = X + O$. Eén hoofd (single-head). | `src/domain/model/Attention.js` | ✅ Geïmplementeerd |
-| **Model Architectuur** | Een Lineaire Transformer-achtige structuur die logits genereert: $\text{Logits} = X_{attn} \cdot W + B$. $X_{attn}$ is de attention-verrijkte (E+PE+O) input tensor. | `src/domain/model/LLMModel.js` | ✅ Geïmplementeerd |
+| **LayerNorm (pre-LN)** | Fixt vóór elke sublaag de schaal per positie-vector: $\hat x = (x - \mu)/\sqrt{\sigma^2 + \epsilon}$, daarna $y = \gamma \hat x + \beta$ met leerbare $\gamma=1$/$\beta=0$. Pre-LN houdt de residual-paden schoon → stabilere training. | `src/domain/model/LayerNorm.js` | ✅ Geïmplementeerd |
+| **Feed-forward (niet-lineaar)** | Positie-wise MLP: $z = X W_1$, $g = \text{GELU}(z)$, $\text{out} = g W_2$ met $d_{hidden}=128$. Geeft het model non-lineaire expressiviteit (de head was puur lineair). | `src/domain/model/FeedForward.js` | ✅ Geïmplementeerd |
+| **GELU** | Gladdere activering dan ReLU: $0.5x(1 + \tanh(\sqrt{2/\pi}(x + 0.044715x^3)))$. | `src/domain/model/FeedForward.js` (`gelu`, `geluDerivative`) | ✅ Geïmplementeerd |
+| **Transformer-blok** | Orkestratie van het pre-LN blok: $LN_1 \rightarrow \text{attn} \rightarrow + \rightarrow LN_2 \rightarrow \text{FFN} \rightarrow +$. Eén aanroep (`blockForward`) voor trainings-lus, evaluatie én pipeline. | `src/domain/model/TransformerBlock.js` | ✅ Geïmplementeerd |
+| **Model Architectuur** | Een transformer-blok + lineaire head die logits genereert: $\text{Logits} = h_2 \cdot W + B$, waarbij $h_2$ de output is van het pre-LN blok (stap C). | `src/domain/model/LLMModel.js` | ✅ Geïmplementeerd |
 | **Fundamentele Algebra** | Implementatie van Matrixvermenigvuldiging, Vectoroptelling en Softmax puur in JavaScript. | `src/domain/math/Matrix.js`, `src/domain/math/Softmax.js` | ✅ Geïmplementeerd |
 | **Cross-Entropy Loss** | Meet de fout tussen voorspelde waarschijnlijkheden en ware tokens. | `src/domain/model/Loss.js` | ✅ Geïmplementeerd |
 | **Backpropagation** | Berekening van gradiënten ($\frac{\partial L}{\partial W}$, $\frac{\partial L}{\partial b}$, $\frac{\partial L}{\partial X}$ én $\frac{\partial L}{\partial W_q}, \frac{\partial L}{\partial W_k}, \frac{\partial L}{\partial W_v}$) via de kettingregel. | `src/domain/model/Backpropagation.js` | ✅ Geïmplementeerd |
@@ -95,11 +99,44 @@ Met $A$ de attention-matrix en $\odot$ de elementproduct. De totale foutstroom t
 
 **Verificatie:** ook deze formules worden gecheckt met centrale differenties (`tests/domain/Attention.test.js`).
 
-**Bewust NIET in v1:** multi-head attention (meerdere Q/K/V-sets), LayerNorm en een niet-lineaire hidden laag — die staan op de planning voor een latere uitbreiding.
+**Wél geïmplementeerd in stap C:** LayerNorm en de niet-lineaire verborgen laag (zie "Het transformer-blok" hieronder). **Bewust nog NIET:** multi-head attention (meerdere Q/K/V-sets) en weight tying (embeddings ↔ output-head delen) — die staan op de planning.
+
+## 🧱 Het transformer-blok (stap C)
+
+Vóór stap C was de head puur lineair ($\text{Logits} = X_{attn} W + B$) — zo'n laag kan alleen een lineaire functie van haar input leren. Stap C voegt één **pre-LN transformer-blok** toe (`TransformerBlock.js`) dat vóór de head zit. De ketting voor één positie-vector $x$ (dimensie $d = d_{model}$):
+
+$$\text{ln}_1 = \text{LayerNorm}_1(x)$$
+$$o = \text{Attention}(\text{ln}_1) \qquad h_1 = x + o$$
+$$\text{ln}_2 = \text{LayerNorm}_2(h_1)$$
+$$f = \text{GELU}(\text{ln}_2\, W_1)\, W_2 \qquad h_2 = h_1 + f$$
+$$\text{Logits} = h_2\, W_{head} + B_{head}$$
+
+Waarbij:
+- $W_1 \in \mathbb{R}^{d \times d_{hidden}}$ (omhoog projecteren, $d_{hidden}=128$) en $W_2 \in \mathbb{R}^{d_{hidden} \times d}$ (omlaag projecteren).
+- $\text{GELU}$ de gladde niet-lineariteit is (zie `FeedForward.js`).
+- LayerNorm per rij: $\hat x[j] = (x[j] - \mu)/\sqrt{\sigma^2 + \epsilon}$, $\text{uit}[j] = \gamma[j]\,\hat x[j] + \beta[j]$, met init $\gamma=1$, $\beta=0$ (deterministisch — geen RNG-trekkingen).
+
+### Waarom "pre-LN"?
+
+De LayerNorm staat **vóór** elke sublaag (attention / feed-forward), niet erna. Daardoor blijven beide residual-paden ($x \to h_1 \to h_2$) een **schoon identiteitspad** — er zit geen normalisatie tussen de residual-takken. Dat is de modern-standaard ("Pre-LN transformer", Xiong et al. 2020) en maakt training met Adam veel stabieler dan post-LN (waar de normalisatie de residual-pad "vervuilt" en de gradiënten piekerig worden).
+
+### Wat leert elk onderdeel?
+
+| Sublaag | Leert | Param(s) |
+| :--- | :--- | :--- |
+| Attention | *wie mag naar wie kijken* (context verzamelen) | $W_q, W_k, W_v$ |
+| Feed-forward | *per positie verwerken* (niet-lineaire interacties) | $W_1, W_2$ |
+| LayerNorm | *hoe "normaal" een feature mag zijn* (schaal/shift) | $\gamma, \beta$ (×2) |
+
+De feed-forward-laag is **position-wise**: elke positie-vector wordt apart verwerkt (geen mengeling tussen posities — dat doet de attention). De attention verzamelt dus *context*; de feed-forward-laag *verwerkt* die per positie.
+
+### Backward pass
+
+De foutstroom terug door het blok is de kettingregel over de sublagen, in omgekeerde orde: **head → FFN → LN₂ → attention → LN₁**. De totale foutstroom t.o.v. de input $x$ is dan $dX = dX_{head} + dX_{LN_1}$ (de residual-tak + de LN₁-tak). `Backpropagation.js` levert hiervoor `computeFeedForwardGradients` ($dW_1$, $dW_2$) en `computeLayerNormGradients` ($d\gamma$, $d\beta$); de orkestratie van de volledige ketting leeft in `TrainingLoop.backwardSegment`. Alle formules worden gecheckt met centrale differenties (`tests/domain/FeedForward.test.js`, `tests/domain/LayerNorm.test.js`).
 
 ## 📐 De Wiskunde Achter Backpropagation
 
-De head receiveert als input $X_{attn} = X + O$ (zie de attention-sectie hierboven); in de formules hieronder staat $X$ telkens voor die attention-verrijkte tensor. De loss $L$ is het **gemiddelde** van de cross-entropy over alle posities:
+De head receiveert als input $h_2$ — de output van het transformer-blok (zie de transformer-blok-sectie hierboven); in de formules hieronder staat $X$ telkens voor die blok-output $h_2$. De loss $L$ is het **gemiddelde** van de cross-entropy over alle posities:
 
 $$L = -\frac{1}{N} \sum_{i} \log\big(\text{softmax}(x_i W + b)_{t_{i+1}}\big)$$
 
@@ -115,15 +152,16 @@ $$\frac{\partial L}{\partial \text{logits}} = \frac{p - \text{onehot}}{N}$$
 
 $$\frac{\partial L}{\partial W} = X^T \cdot \frac{\partial L}{\partial \text{logits}}, \qquad \frac{\partial L}{\partial b} = \sum_i \frac{\partial L}{\partial \text{logits}}_{i,:}$$
 
-3. **Input-stroom $dX_{attn}$** — de fout stroomt terug via $W^T$:
+3. **Input-stroom $dh_2$** — de fout stroomt terug via $W^T$:
 
-$$\frac{\partial L}{\partial X_{attn}} = \frac{\partial L}{\partial \text{logits}} \cdot W^T$$
+$$\frac{\partial L}{\partial h_2} = \frac{\partial L}{\partial \text{logits}} \cdot W^T$$
 
-Deze stroom splitst zich nu via de residual en de attention-laag (zie de backward-formules hierboven):
+Deze stroom $dh_2$ gaat nu terug door het **volledige transformer-blok** (niet meer alleen de attention-residual): de kettingregel splitst zich telkens af bij een residual en stroomt terug via LN₂ → FFN → LN₁ → attention:
 
-$$\frac{\partial L}{\partial X} = \underbrace{\frac{\partial L}{\partial X_{attn}}}_{\text{residual-tak}} + \underbrace{\frac{\partial L}{\partial X}\big|_{\text{attention}}}_{\text{via } W_q, W_k, W_v}$$
+$$\frac{\partial L}{\partial h_1} = \underbrace{dh_2}_{\text{residual-2}} + \underbrace{\frac{\partial L}{\partial h_1}\big|_{\text{FFN+LN}_2}}_{\text{via } W_1, W_2, \gamma_2, \beta_2} \qquad
+\frac{\partial L}{\partial x} = \underbrace{\frac{\partial L}{\partial h_1}}_{\text{residual-1}} + \underbrace{\frac{\partial L}{\partial x}\big|_{\text{attention+LN}_1}}_{\text{via } W_q, W_k, W_v, \gamma_1, \beta_1}$$
 
-Omdat $X = E + PE$ en de PE-matrix constant is, geldt $\frac{\partial L}{\partial E} = \frac{\partial L}{\partial X}$: **de embeddings leren mee** — per positie $i$ wordt de gradiënt opgeteld bij de embedding van het token $t_i$ dat daar staat. Zo leert het model zowel de *score-mapping* ($W$, $b$), de *attention* ($W_q$, $W_k$, $W_v$) als de *betekenis-representatie* ($E$) end-to-end.
+Omdat de blok-input $x = E + PE$ is en de PE-matrix constant, geldt $\frac{\partial L}{\partial E} = \frac{\partial L}{\partial x}$: **de embeddings leren mee** — per positie $i$ wordt de gradiënt opgeteld bij de embedding van het token $t_i$ dat daar staat. Zo leert het model zowel de *score-mapping* ($W$, $b$), de *attention* ($W_q$, $W_k$, $W_v$), de *feed-forward-laag* ($W_1$, $W_2$) en de *LayerNorm-schalen* ($\gamma$, $\beta$) als de *betekenis-representatie* ($E$) end-to-end.
 
 **Verificatie:** de analytische formules worden in `tests/domain/Backpropagation.test.js` gecheckt met *centrale differenties* — het perturberen van elke parameter $\pm \varepsilon$ en het meten van de werkelijke $\Delta L$. Als de formule fout is, matcht de numerieke benadering nooit.
 
@@ -131,10 +169,10 @@ Omdat $X = E + PE$ en de PE-matrix constant is, geldt $\frac{\partial L}{\partia
 
 Per **epoch** doorloopt `TrainingLoop.js`:
 
-1. **Vooruit** — voor elk segment: $X \rightarrow \text{attention} \rightarrow X + O \rightarrow \text{logits} \rightarrow p \rightarrow L$.
-2. **Terug** — `computeGradients` levert $dW$, $db$, $dX_{attn}$; `computeAttentionGradients` levert $dW_q$, $dW_k$, $dW_v$ en de attention-bijdrage aan $dX$.
+1. **Vooruit** — voor elk segment: $X \rightarrow \text{transformer-blok (LN}_1 \rightarrow \text{attention} \rightarrow + \rightarrow \text{LN}_2 \rightarrow \text{FFN} \rightarrow +) \rightarrow \text{logits} \rightarrow p \rightarrow L$.
+2. **Terug** — `computeGradients` levert $dW$, $db$, $dh_2$; `computeFeedForwardGradients` en `computeLayerNormGradients` leveren $dW_1$, $dW_2$, $d\gamma$, $d\beta$; `computeAttentionGradients` levert $dW_q$, $dW_k$, $dW_v$ — de orkestratie van de volledige ketting (head → FFN → LN₂ → attention → LN₁) leeft in `TrainingLoop.backwardSegment`.
 3. **Accumulatie (per batch)** — de gradiënten van de segmenten in één *batch* worden opgeteld, gewogen naar hun lengte ($n_i / n_{batch}$).
-4. **Stap** — `SGD.js` ($\theta \leftarrow \theta - \text{lr} \cdot \nabla \theta$) of `Adam.js` (adaptieve stapgrootte per parameter) voor $E$, $W$, $b$ én $W_q$, $W_k$, $W_v$.
+4. **Stap** — `SGD.js` ($\theta \leftarrow \theta - \text{lr} \cdot \nabla \theta$) of `Adam.js` (adaptieve stapgrootte per parameter) voor $E$, $W$, $b$ én het volledige transformer-blok ($W_q$, $W_k$, $W_v$, $W_1$, $W_2$, $\gamma_1$, $\beta_1$, $\gamma_2$, $\beta_2$).
 
 **Batchgrootte** (`batchSize`): 0 = *full-batch* — alle segmenten tellen één keer per epoch op en er wordt één stap gezet (het oude gedrag). ≥ 1 = *mini-batches* — het trainingsdeel wordt in groepen van dat aantal segmenten verdeeld en per groep (dus per batch) wordt er een optimizer-stap gezet. Meer, kleinere stappen per epoch = sneller leren; de extra variatie helpt ook om uit slechte lokale putten te ontsnappen.
 
@@ -156,6 +194,7 @@ Alle aanpasbare parameters op één plek, gegroepeerd naar hun rol. De kolom
 | Parameter | Waarde | Rol |
 | :--- | :--- | :--- |
 | `dModel` | 64 | Embedding-dimensie; ook de breedte van de attention-gewichten ($W_q$, $W_k$, $W_v$) en de input van de output-head. Groter = meer capaciteit, maar ook meer parameters. |
+| `dHidden` | 128 | Breedte van de verborgen feed-forward-laag (stap C). Groter = meer expressiviteit (niet-lineaire capaciteit), maar ook meer parameters en snellere memorisatie. |
 | `maxVocabSize` | 1200 | Maximale vocabulairegrootte die de BPE-tokenizer mag leren. Kleiner vocab → lager basisniveau (want ln(V) daalt), maar grovere tokens. |
 | `maxSequenceLength` | 100 | Maximaal aantal posities per trainingssegment (langere segmenten worden afgekapt); bepaalt ook de grootte van de PE-matrix. |
 | `bpeMinimalMaxCount` | 2 | Minimale parenfrequentie voordat een BPE-merge wordt uitgevoerd. Hoger = kleiner vocabulaire, grovere tokens. |
@@ -175,7 +214,7 @@ Alle aanpasbare parameters op één plek, gegroepeerd naar hun rol. De kolom
 
 | Parameter | Waarde | Rol |
 | :--- | :--- | :--- |
-| `seed` | 42 | Zade voor de RNG (initialisatie van $E$, $W$, $b$ én $W_q$, $W_k$, $W_v$). |
+| `seed` | 42 | Zade voor de RNG (initialisatie in vaste orde: $E$ → $W$, $b$ → attention $W_q$, $W_k$, $W_v$ → feed-forward $W_1$, $W_2$; de LayerNorm-parameters $\gamma$/$\beta$ zijn deterministisch en gebruiken geen RNG). |
 | `modelPath` | `models/trainedModel.json` | Waar `npm run train` het artifact opslaat en `npm start` het vandaan laadt. |
 
 ## 📜 Overzicht van de Pipeline
@@ -183,10 +222,12 @@ Alle aanpasbare parameters op één plek, gegroepeerd naar hun rol. De kolom
 **`npm start` (`src/main.js` → `TrainingPipeline.js`)** — de *forward pass* in acht stappen, met geladen artifact (of willekeurige initialisatie als er nog geen artifact bestaat):
 
 1. Tokenisatie $\rightarrow$ numerieke sequentie.
-2. Initialisatie van embeddings, PE en de attention-gewichten $W_q, W_k, W_v$.
+2. Initialisatie van embeddings, PE en het transformer-blok (LayerNorm $\gamma/\beta$, attention $W_q, W_k, W_v$ en feed-forward $W_1, W_2$).
 3. Generatie van input tensor $X = \text{Embedding} + \text{PE}$.
-4. Attention-laag: $X \rightarrow Q, K, V \rightarrow$ geschaalde, causaal gemaskeerde scores $\rightarrow$ softmax $\rightarrow O$; residual $X_{attn} = X + O$.
-5. `model.forwardPass(X_attn)` $\rightarrow$ logits $\rightarrow$ waarschijnlijkheden (via softmax).
+4. Transformer-blok: $X \rightarrow \text{LN}_1 \rightarrow Q, K, V \rightarrow$ geschaalde, causaal gemaskeerde scores $\rightarrow$ softmax $\rightarrow O$; residual $h_1 = X + O$; $\rightarrow \text{LN}_2 \rightarrow W_1 \rightarrow \text{GELU} \rightarrow W_2 \rightarrow f$; residual $h_2 = h_1 + f$.
+5. `model.forwardPass(h_2)` $\rightarrow$ logits $\rightarrow$ waarschijnlijkheden (via softmax).
 6. Beoordeling: cross-entropy loss (next-token prediction).
 
-**`npm run train` (`src/train.js` → `TrainingLoop.js`)** — de volledige **leer-lus**: bovenstaande forward pass, gevolgd door backpropagation en de optimizer (SGD of Adam), herhaald over `epochs` — inclusief validatie-meting, early stopping, evaluatie op een *bevroren suite van 7 onziene testteksten* (gepoold, posities-gewogen gemiddelde) en een ASCII loss-grafiek in de output. Met de standaardconfig en het 3×-corpus (run 4) daalt de trainingsloss van $\approx 6.70$ ($\approx \ln 813$, het toevalsniveau) naar $\approx 5.55$; via early stopping stopt de training rond epoch 23 en wordt het beste model (epoch 8, validatie-loss $\approx 6.26$) teruggezet. De gepoold testtekst-loss is $\approx 5.72$ — ruim een nat onder toevalsniveau. Het vroege validatie-piek (epoch 8) markeert overfitting: het model memoriseert het corpus voordat het het generaliseert — het argument voor stap C (niet-lineaire hidden laag + LayerNorm).
+**`npm run train` (`src/train.js` → `TrainingLoop.js`)** — de volledige **leer-lus**: bovenstaande forward pass, gevolgd door backpropagation en de optimizer (SGD of Adam), herhaald over `epochs` — inclusief validatie-meting, early stopping, evaluatie op een *bevroren suite van 7 onziene testteksten* (gepoold, posities-gewogen gemiddelde) en een ASCII loss-grafiek in de output. Met de standaardconfig en het 3×-corpus daalt de trainingsloss van $\approx 6.70$ ($\approx \ln 813$, het toevalsniveau) naar $\approx 5.33$; via early stopping stopt de training rond epoch 20 en wordt het beste model (epoch 5, validatie-loss $\approx 6.27$) teruggezet. De gepoold testtekst-loss is $\approx 5.78$.
+
+*Wat leerde stap C (transformer-blok)?* Vóór stap C (run 4, zonder blok) was de gepoold test-loss $\approx 5.72$ met validatie-piek op epoch 8. Met het blok (run 5) daalt de **corpus**-loss verder (5.55 → 5.33: het model *past* de trainingsdata beter dankzij de extra capaciteit), maar de **gepoold test**-loss bleef vrijwel gelijk ($\approx 5.78$) en de validatie-piek kwam zelfs *eerder* (epoch 5). De extra capaciteit werd dus voornamelijk voor **memorisie** van het kleine corpus gebruikt, niet voor generalisatie. Lessen: het *capaciteitsplafond* is opgeheven, maar het *dataplaafond* (~15 KB corpus, 813-token vocabulaire) blijft de bindende beperking. De volgende winst zit daarom niet in meer architectuur, maar in **D** (fijnafstemming): lager basisniveau via kleiner vocabulaire (ln(V) daalt), regulatie (eventueel dropout), of nog meer data.

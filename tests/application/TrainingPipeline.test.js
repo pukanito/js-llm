@@ -40,9 +40,11 @@ describe('TrainingPipeline (application)', () => {
     test('runPipeline gebruikt een geladen (getraind) model-artifact', () => {
         const vocabulary = ['de', 'bal', 'ligt', 'op', 'mat', ' '];
         const dModel = 4;
+        const dHidden = 5;
         const trainedModel = {
-            version: 2,
+            version: 3,
             dModel,
+            dHidden,
             vocabSize: vocabulary.length,
             vocabulary,
             embeddings: Object.fromEntries(
@@ -50,11 +52,24 @@ describe('TrainingPipeline (application)', () => {
             ),
             weights: Array.from({ length: dModel }, () => new Array(vocabulary.length).fill(0.05)),
             bias: new Array(vocabulary.length).fill(0.01),
-            // Attention-gewichten (v2-artifact): elk [dModel × dModel].
+            // Attention-gewichten: elk [dModel × dModel].
             attentionWeights: {
                 wq: Array.from({ length: dModel }, () => new Array(dModel).fill(0.02)),
                 wk: Array.from({ length: dModel }, () => new Array(dModel).fill(-0.02)),
                 wv: Array.from({ length: dModel }, () => new Array(dModel).fill(0.01))
+            },
+            // Transformer-blok (v3): LN-parameters + feed-forward-gewichten.
+            layerNorm1: {
+                gamma: new Array(dModel).fill(1),
+                beta: new Array(dModel).fill(0)
+            },
+            layerNorm2: {
+                gamma: new Array(dModel).fill(1),
+                beta: new Array(dModel).fill(0)
+            },
+            feedForward: {
+                w1: Array.from({ length: dModel }, () => new Array(dHidden).fill(0.03)),
+                w2: Array.from({ length: dHidden }, () => new Array(dModel).fill(-0.03))
             },
             metadata: {}
         };
@@ -80,9 +95,11 @@ describe('TrainingPipeline (application)', () => {
     test('runPipeline evalueert ALLE testteksten (per tekst + gepoold gemiddelde)', () => {
         const vocabulary = ['de', 'bal', 'op', 'mat', ' '];
         const dModel = 4;
+        const dHidden = 5;
         const trainedModel = {
-            version: 2,
+            version: 3,
             dModel,
+            dHidden,
             vocabSize: vocabulary.length,
             vocabulary,
             embeddings: Object.fromEntries(
@@ -94,6 +111,18 @@ describe('TrainingPipeline (application)', () => {
                 wq: Array.from({ length: dModel }, () => new Array(dModel).fill(0.02)),
                 wk: Array.from({ length: dModel }, () => new Array(dModel).fill(-0.02)),
                 wv: Array.from({ length: dModel }, () => new Array(dModel).fill(0.01))
+            },
+            layerNorm1: {
+                gamma: new Array(dModel).fill(1),
+                beta: new Array(dModel).fill(0)
+            },
+            layerNorm2: {
+                gamma: new Array(dModel).fill(1),
+                beta: new Array(dModel).fill(0)
+            },
+            feedForward: {
+                w1: Array.from({ length: dModel }, () => new Array(dHidden).fill(0.03)),
+                w2: Array.from({ length: dHidden }, () => new Array(dModel).fill(-0.03))
             },
             metadata: {}
         };

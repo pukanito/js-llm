@@ -8,8 +8,9 @@
  *   [Stap 2] Tokens → vectoren        (domain/model/Embedding.js)
  *   [Stap 3] Posities-info toevoegen  (domain/model/PositionalEncoder.js)
  *   [Stap 4] Input + PE → X-vector    (domain/model/InputTensor.js)
- *   [Stap 5] X → attention → X + O    (domain/model/Attention.js + residual)
- *   [Stap 6] X_attn → logit-scores    (domain/model/LLMModel.js)
+ *   [Stap 5] X → transformer-blok     (domain/model/TransformerBlock.js:
+ *            LN₁ → attention → + → LN₂ → FFN → +)
+ *   [Stap 6] h₂ → logit-scores        (domain/model/LLMModel.js)
  *   [Stap 7] Scores → waarschijnlijkheden (domain/math/Softmax.js)
  *   [Stap 8] Beoordeling: hoe goed was de voorspelling? (domain/model/Loss.js)
  *
@@ -17,9 +18,9 @@
  *   - Zonder artifact: zoals altijd — BPE training op de corpus + willekeurige
  *     initialisatie (structuur-demo; de loss is dan toeval).
  *   - Met artifact (geladen door ModelRepository, opgeslagen door `npm run train`):
- *     het vocabulaire, de embeddings, W, b én de attention-gewichten Wq/Wk/Wv
- *     komen uit het JSON-bestand. De pipeline toont dan de werkelijke,
- *     getrainde prestatie van het model.
+ *     het vocabulaire, de embeddings, W, b én het transformer-blok (LN₁/LN₂,
+ *     attention Wq/Wk/Wv en feed-forward W₁/W₂) komen uit het JSON-bestand.
+ *     De pipeline toont dan de werkelijke, getrainde prestatie van het model.
  *
  * WAAROM APART? Zo blijft "de theorie" (domain) los van "de run" (application)
  * en "de output" (presentation). Je kunt de pipeline draaien zonder de output
@@ -32,8 +33,7 @@ import { createPositionalEncoding } from '../domain/model/PositionalEncoder.js';
 import { initializeEmbeddingMatrix, createEmbeddingsFromRecord } from '../domain/model/Embedding.js';
 import { generateInputTensor } from '../domain/model/InputTensor.js';
 import { LLMModel } from '../domain/model/LLMModel.js';
-import { createAttentionWeights, attentionForward } from '../domain/model/Attention.js';
-import { addMatrices } from '../domain/math/Matrix.js';
+import { createBlockParams, blockForward } from '../domain/model/TransformerBlock.js';
 import { crossEntropyLoss } from '../domain/model/Loss.js';
 
 /**
@@ -48,12 +48,16 @@ import { crossEntropyLoss } from '../domain/model/Loss.js';
  *        volledige acht-staps-walkthrough; alle teksten worden geëvalueerd
  *        (testResults) en het gepoolde gemiddelde (testLoss) gerapporteerd.
  * @param {number} options.dModel - Dimensie van de embeddings (even getal).
+ * @param {number} [options.dHidden=128] - Grootte van de verborgen FFN-laag
+ *        (alleen relevant in de demo-modus; in de getrainde-modus komt
+ *        dHidden uit het artifact).
  * @param {number} options.maxSequenceLength - Maximale sequentie-lengte.
  * @param {number} options.maxVocabSize - Maximum vocabulairegrootte (BPE).
  * @param {number} options.bpeMinimalMaxCount - Minimale paar-frequentie om door te mergen.
  * @param {Object|null} [options.trainedModel=null] - Optioneel: een door
  *        `ModelRepository.loadTrainedModel` geladen artifact
- *        ({dModel, vocabulary, embeddings, weights, bias, attentionWeights}).
+ *        ({dModel, dHidden, vocabulary, embeddings, weights, bias,
+ *          attentionWeights, layerNorm1, layerNorm2, feedForward}).
  *        Bij opgave gebruikt de pipeline dat in plaats van BPE-training +
  *        willekeurige initialisatie.
  * @returns {{ loss: number|NaN, tokenSequence: string[],
@@ -62,7 +66,7 @@ import { crossEntropyLoss } from '../domain/model/Loss.js';
  *        `tokenSequence` horen bij de eerste testtekst; `testLoss` is het
  *        gepoolde (posities-gewogen) gemiddelde over alle testteksten.
  */
-export function runPipeline({ corpus, testTexts, dModel = 64, maxSequenceLength = 100, maxVocabSize = 1200, bpeMinimalMaxCount = 2, trainedModel = null }) {
+export function runPipeline({ corpus, testTexts, dModel = 64, dHidden = 128, maxSequenceLength = 100, maxVocabSize = 1200, bpeMinimalMaxCount = 2, trainedModel = null }) {
     console.log("=======================================");
     console.log("🚀 START POC PIPELINE");
     console.log("=======================================");
@@ -108,15 +112,22 @@ export function runPipeline({ corpus, testTexts, dModel = 64, maxSequenceLength 
     }
     const positionalEncodingMatrix = createPositionalEncoding(maxSequenceLength, dModel);
 
-    // ATTENTIE-GEWICHTEN (Wq, Wk, Wv): uit het artifact (getrainde modus) of
-    // willekeurig geïnitieerd (demo-modus). Zelfde vorm als in TrainingLoop.js.
-    let attentionWeights;
+    // TRANSFORMER-BLOK: uit het artifact (getrainde modus) of willekeurig
+    // geïnitieerd (demo-modus). Zelfde structuur als in TrainingLoop.js:
+    // LN₁ + attention + LN₂ + feed-forward, met twee residual-paden.
+    let block;
     if (trainedModel) {
-        attentionWeights = trainedModel.attentionWeights;
-        console.log(`   → Attention-gewichten (Wq, Wk, Wv) geladen: elk ${dModel} × ${dModel}`);
+        block = {
+            layerNorm1: trainedModel.layerNorm1,
+            layerNorm2: trainedModel.layerNorm2,
+            attention: trainedModel.attentionWeights,
+            feedForward: trainedModel.feedForward
+        };
+        const loadedDHidden = trainedModel.dHidden ?? dHidden;
+        console.log(`   → Transformer-blok geladen: LN₁/LN₂, attention (${dModel} × ${dModel}) en feed-forward (dHidden = ${loadedDHidden}).`);
     } else {
-        attentionWeights = createAttentionWeights(dModel);
-        console.log("   → Attention-gewichten willekeurig geïnitieerd (structuur-demo).");
+        block = createBlockParams(dModel, dHidden);
+        console.log(`   → Transformer-blok willekeurig geïnitieerd (structuur-demo, dHidden = ${dHidden}).`);
     }
 
     // 3. Genereren van de Input Tensor X (E + PE). Het domein gooit bij
@@ -133,21 +144,18 @@ export function runPipeline({ corpus, testTexts, dModel = 64, maxSequenceLength 
     console.log("✅ Succesvol! De input tensor X is gegenereerd.");
     console.log("   -> Eerste Input Vector (E+PE) (Eerste 5 dims):", inputTensorX[0].slice(0, 5));
 
-    // 4. ATTENTIE-LAAG: elke positie kijkt alleen naar eerdere posities
-    //    (causaal masker), en de RESIDUAL X + O zorgt dat de eigen embedding
-    //    en positie-info nooit verloren gaan.
-    console.log("\n--- Attention-Laag ---");
-    const { output: attnOutput, attention } = attentionForward(inputTensorX, attentionWeights);
-    if (!attnOutput || !attention) {
-        console.error("❌ Fout: attention forward pass mislukt.");
+    // 4. TRANSFORMER-BLOK (het pre-LN blok uit stap C): elke positie kijkt
+    //    alleen naar eerdere posities (causaal masker), de residuals h₁ = X + O
+    //    en h₂ = h₁ + f zorgen dat de eigen embedding en positie-info nooit
+    //    verloren gaan, en de feed-forward-laag verwerkt de verzamelde context
+    //    per positie NON-LINEAIR (GELU).
+    console.log("\n--- Transformer-Blok (LN₁ → attention → + → LN₂ → FFN → +) ---");
+    const { output: h2, attention } = blockForward(inputTensorX, block);
+    if (!h2 || !attention) {
+        console.error("❌ Fout: transformer-blok forward pass mislukt.");
         return { loss: NaN, tokenSequence, testResults: [], testLoss: NaN };
     }
-    const xAttn = addMatrices(inputTensorX, attnOutput);
-    if (!xAttn) {
-        console.error("❌ Fout: residual (X + O) kon niet berekend worden.");
-        return { loss: NaN, tokenSequence, testResults: [], testLoss: NaN };
-    }
-    console.log("✅ Succesvol! Attention berekend (causaal masker toegepast).");
+    console.log("✅ Succesvol! Transformer-blok berekend (causaal masker + twee residuals + non-lineaire FFN).");
     // Educative blik: naar welke positie kijkt de LAATSTE positie het meest?
     // Dat is precies de positie die het volgende token voorspelt.
     const lastRow = attention[attention.length - 1];
@@ -167,7 +175,7 @@ export function runPipeline({ corpus, testTexts, dModel = 64, maxSequenceLength 
         model = new LLMModel(dModel, vocabulary.size);
         console.log("\n--- Model Forward Pass ---");
     }
-    const { probabilities } = model.forwardPass(xAttn);
+    const { probabilities } = model.forwardPass(h2);
 
     if (!probabilities) {
         console.error("Fout bij de forward pass.");
@@ -215,15 +223,11 @@ export function runPipeline({ corpus, testTexts, dModel = 64, maxSequenceLength 
         } catch {
             return { loss: NaN, positions: 0 };
         }
-        const { output: attnOutput } = attentionForward(inputX, attentionWeights);
-        if (!attnOutput) {
+        const { output: h2 } = blockForward(inputX, block);
+        if (!h2) {
             return { loss: NaN, positions: 0 };
         }
-        const xAttn = addMatrices(inputX, attnOutput);
-        if (!xAttn) {
-            return { loss: NaN, positions: 0 };
-        }
-        const { probabilities: probs } = model.forwardPass(xAttn);
+        const { probabilities: probs } = model.forwardPass(h2);
         if (!probs) {
             return { loss: NaN, positions: 0 };
         }

@@ -6,8 +6,10 @@
  * doorloopt deze functie de volledige LEER-LUS:
  *
  *   per epoch:
- *     [Vooruit]  X → attention → X+O → logits → softmax → loss
- *     [Terug]    loss → gradiënten dW, db, dE, dWq, dWk, dWv  (Backpropagation.js)
+ *     [Vooruit]  X → transformer-blok (LN₁ → attention → + → LN₂ → FFN → +)
+ *                → logits → softmax → loss
+ *     [Terug]    loss → gradiënten dW, db, dE, dWq, dWk, dWv, dW₁, dW₂,
+ *                dγ₁, dβ₁, dγ₂, dβ₂  (Backpropagation.js)
  *     [Stap]     θ ← θ - lr · ∇θ   (SGD.js of Adam.js — zie optimizer hieronder)
  *
  * HET TRAININGDOEL: NEXT-TOKEN PREDICTION.
@@ -15,13 +17,16 @@
  * segment geld: input is tokens [t₀ … tₙ₋₂], het model voorspelt op elke
  * positie i het token tᵢ₊₁. Dus: "geven de eerste n tokens, wat volgt er?"
  *
- * WAT LEERT HET MODEL? Drie dingen tegelijk: (1) de *betekenis-representatie*
+ * WAT LEERT HET MODEL? Vijf dingen tegelijk: (1) de *betekenis-representatie*
  * per token (embeddings — want X = embedding + PE en PE is constant, dus de
  * foutstroom stroomt volledig terug naar E), (2) de *mapping naar scores*
- * (W, b van de output-laag), en (3) *wie naar wie mag kijken* (Wq, Wk, Wv
- * van de attention-laag). Woorden in dezelfde context krijgen embeddings die
- * dicht bij elkaar liggen — en de attention leert welk woord bij welk ander
- * woord "kijkt".
+ * (W, b van de output-laag), (3) *wie naar wie mag kijken* (Wq, Wk, Wv van
+ * de attention-laag), (4) *hoe de verzamelde context per positie verwerkt
+ * wordt* (W₁, W₂ + GELU van de feed-forward-laag) en (5) *hoe de schaal per
+ * positie mag zijn* (γ, β van de twee LayerNorms). Woorden in dezelfde
+ * context krijgen embeddings die dicht bij elkaar liggen — de attention leert
+ * welk woord bij welk ander woord "kijkt" — en de feed-forward-laag leert
+ * NON-LINEAIR te combineren tot rijkere representaties.
  *
  * OPTIMIZER & BATCHES (allemaal instelbaar via de parameters hieronder):
  *   - optimizer: 'sgd' (vaste leergraad, SGD.js) of 'adam' (adaptieve
@@ -40,7 +45,9 @@
  *
  * REPRODUCEERBAARHEID: met een vaste `seed` geeft elke run exact dezelfde
  * loss-curve (gesedeerde RNG uit domain/math/random.js; de RNG-orde —
- * embeddings → W/b → attention — is een contract).
+ * embeddings → W/b → attention (Wq, Wk, Wv) → feed-forward (W₁, W₂) — is een
+ * contract; de LayerNorm-parameters zijn deterministisch en kosten geen
+ * rng-trekkingen).
  */
 
 import { BPETokenizer } from '../domain/tokenizer/BpeTokenizer.js';
@@ -48,12 +55,11 @@ import { createPositionalEncoding } from '../domain/model/PositionalEncoder.js';
 import { initializeEmbeddingMatrix } from '../domain/model/Embedding.js';
 import { generateInputTensor } from '../domain/model/InputTensor.js';
 import { LLMModel } from '../domain/model/LLMModel.js';
-import { computeGradients, computeAttentionGradients } from '../domain/model/Backpropagation.js';
-import { createAttentionWeights, attentionForward } from '../domain/model/Attention.js';
+import { computeGradients, computeAttentionGradients, computeFeedForwardGradients, computeLayerNormGradients } from '../domain/model/Backpropagation.js';
+import { createBlockParams, blockForward } from '../domain/model/TransformerBlock.js';
 import { crossEntropyLoss } from '../domain/model/Loss.js';
 import { sgdUpdateMatrix, sgdUpdateVector } from '../domain/optimizer/SGD.js';
 import { createAdam } from '../domain/optimizer/Adam.js';
-import { addMatrices } from '../domain/math/Matrix.js';
 import { createRng } from '../domain/math/random.js';
 
 /**
@@ -65,7 +71,7 @@ function failResult() {
         initialLoss: NaN, finalLoss: NaN, testLoss: NaN,
         validationLoss: NaN, validationHistory: [],
         lossHistory: [], testResults: [],
-        model: null, embeddings: null, attentionWeights: null
+        model: null, embeddings: null, block: null, attentionWeights: null
     };
 }
 
@@ -94,12 +100,13 @@ function buildTrainingSegments(tokenizer, corpusText) {
 
 /**
  * [VOORUIT] Één segment volledig door de pipeliner:
- * X = E + PE → attention → X+O (residual) → logits → softmax.
+ * X = E + PE → transformer-blok (LN₁ → attention → + → LN₂ → FFN → +)
+ * → logits → softmax.
  *
- * @returns {{inputX: number[][], attention: number[][], xAttn: number[][], probabilities: number[][]}|null}
+ * @returns {{inputX: number[][], block: Object, probabilities: number[][]}|null}
  *          De tussenresultaten (nodig voor de backward pass), of null bij een fout.
  */
-function forwardSegment(inputTokens, embeddings, peMatrix, attentionWeights, model) {
+function forwardSegment(inputTokens, embeddings, peMatrix, block, model) {
     let inputX;
     try {
         inputX = generateInputTensor(inputTokens, embeddings, peMatrix);
@@ -108,100 +115,158 @@ function forwardSegment(inputTokens, embeddings, peMatrix, attentionWeights, mod
         return null;
     }
 
-    // ATTENTIE-LAAG: elke positie mag alleen naar eerdere posities kijken
-    // (causaal masker, Attention.js). De output O wordt via de RESIDUAL
-    // opgeteld bij de input: X_attn = X + O.
-    const { output: attnOutput, attention } = attentionForward(inputX, attentionWeights);
-    if (!attnOutput || !attention) {
-        console.error("❌ Fout: attention forward pass mislukt.");
-        return null;
-    }
-    const xAttn = addMatrices(inputX, attnOutput);
-    if (!xAttn) {
-        console.error("❌ Fout: residual (X + O) kon niet berekend worden.");
+    // TRANSFORMER-BLOK (het pre-LN blok uit stap C):
+    //   ln1 = LN₁(X) → o = Attention(ln1) → h₁ = X + o (residual 1)
+    //   ln2 = LN₂(h₁) → f = FFN(ln2) → h₂ = h₁ + f (residual 2)
+    const blockResult = blockForward(inputX, block);
+    if (!blockResult.output) {
+        console.error("❌ Fout: transformer-blok forward pass mislukt.");
         return null;
     }
 
-    const { probabilities } = model.forwardPass(xAttn);
+    const { probabilities } = model.forwardPass(blockResult.h2);
     if (!probabilities) {
         console.error("❌ Fout: forward pass mislukt.");
         return null;
     }
 
-    return { inputX, attention, xAttn, probabilities };
+    return { inputX, block: blockResult, probabilities };
 }
 
 /**
- * [TERUG] De backward pass voor één segment: output-laag (computeGradients)
- * én attention-laag (computeAttentionGradients), precies in de volgorde die
- * de kettingregel voorschrijft.
+ * [TERUG] De backward pass voor één segment: de complete kettingregel door
+ * het transformer-blok, in de volgorde die de afgeleide voorschrijft:
  *
- * @returns {Object|null} {dW, db, dXHead, dWq, dWk, dWv, dX} — of null bij fout.
+ *   head (computeGradients) → FFN (computeFeedForwardGradients)
+ *   → LN₂ (computeLayerNormGradients) → attention (computeAttentionGradients)
+ *   → LN₁ (computeLayerNormGradients) → X.
+ *
+ * Residual-paden verdelen de foutstroom: dXHead (t.o.v. h₂) gaat DEELS
+ * rechtstreeks terug naar h₁ en h₁ naar X (residuals), DEELS via LN₂/FFN
+ * en LN₁/attention.
+ *
+ * @returns {Object|null} Alle gradiënten (dW, db, dWq, dWk, dWv, dW₁, dW₂,
+ *          dγ₁, dβ₁, dγ₂, dβ₂, dX) — of null bij fout.
  */
-function backwardSegment(inputTokens, forward, targetIndices, attentionWeights, model) {
-    // Gradiënten van de output-laag. Let op: de input van de head is X_attn
-    // (X + O), niet de rauwe inputX.
+function backwardSegment(forward, targetIndices, block, model) {
+    // 1. OUTPUT-LAAG (head): de input van de head is h₂ (blok-uit met beide
+    //    residuals), niet de rauwe inputX.
     const { dWeights: dW, dBias: db, dXInput: dXHead } = computeGradients({
-        inputX: forward.xAttn,
+        inputX: forward.block.h2,
         probabilities: forward.probabilities,
         targets: targetIndices,
         weights: model.weights
     });
     if (!dW || !db || !dXHead) {
-        console.error("❌ Fout: backpropagation mislukt.");
+        console.error("❌ Fout: backpropagation (head) mislukt.");
         return null;
     }
 
-    // De attention-laag leert via dezelfde foutstroom: door de residual is
-    // dXHead óók de foutstroom t.o.v. O (dO = dXHead).
-    const attnGrads = computeAttentionGradients({
-        X: forward.inputX,
-        attention: forward.attention,
+    // 2. FEED-FORWARD-LAAG: h₂ = h₁ + f, dus de foutstroom dXHead is óók de
+    //    foutstroom t.o.v. f. Input van de FFN was ln2Out (de LN₂-uit).
+    const ffnGrads = computeFeedForwardGradients({
+        input: forward.block.ln2Out,
         dOutput: dXHead,
-        weights: attentionWeights
+        weights: block.feedForward
+    });
+    if (!ffnGrads.dW1 || !ffnGrads.dW2 || !ffnGrads.dX) {
+        console.error("❌ Fout: feed-forward backpropagation mislukt.");
+        return null;
+    }
+
+    // 3. LN₂: de FFN-foutstroom (ffnGrads.dX = foutstroom t.o.v. ln2) terug
+    //    via LN₂ naar h₁ — én de gradiënten van γ₂/β₂.
+    const ln2Grads = computeLayerNormGradients({
+        X: forward.block.h1,
+        params: block.layerNorm2,
+        dOutput: ffnGrads.dX
+    });
+    if (!ln2Grads.dGamma || !ln2Grads.dBeta || !ln2Grads.dX) {
+        console.error("❌ Fout: LayerNorm₂ backpropagation mislukt.");
+        return null;
+    }
+
+    // 4. ATTENTIE-LAAG: h₁ = X + o, dus dXHead is óók de foutstroom t.o.v.
+    //    o. Input van de attention was ln1Out (de LN₁-uit).
+    const attnGrads = computeAttentionGradients({
+        X: forward.block.ln1Out,
+        attention: forward.block.attention,
+        dOutput: dXHead,
+        weights: block.attention
     });
     if (!attnGrads.dWq || !attnGrads.dWk || !attnGrads.dWv || !attnGrads.dX) {
         console.error("❌ Fout: attention backpropagation mislukt.");
         return null;
     }
 
-    return { dW, db, dXHead, dWq: attnGrads.dWq, dWk: attnGrads.dWk, dWv: attnGrads.dWv, dX: attnGrads.dX };
+    // 5. LN₁: de attention-foutstroom (attnGrads.dX = foutstroom t.o.v. ln1)
+    //    terug via LN₁ naar X — én de gradiënten van γ₁/β₁.
+    const ln1Grads = computeLayerNormGradients({
+        X: forward.inputX,
+        params: block.layerNorm1,
+        dOutput: attnGrads.dX
+    });
+    if (!ln1Grads.dGamma || !ln1Grads.dBeta || !ln1Grads.dX) {
+        console.error("❌ Fout: LayerNorm₁ backpropagation mislukt.");
+        return null;
+    }
+
+    // 6. Totale foutstroom t.o.v. X: de residual-tak (dXHead rechtstreeks)
+    //    plus de LN₁-tak. Want X = E + PE en PE is constant: allebei stromen
+    //    volledig terug naar de embeddings.
+    const dX = ln1Grads.dX.map((row, i) => row.map((value, j) => value + dXHead[i][j]));
+
+    return {
+        dW, db,
+        dWq: attnGrads.dWq, dWk: attnGrads.dWk, dWv: attnGrads.dWv,
+        dW1: ffnGrads.dW1, dW2: ffnGrads.dW2,
+        dGamma1: ln1Grads.dGamma, dBeta1: ln1Grads.dBeta,
+        dGamma2: ln2Grads.dGamma, dBeta2: ln2Grads.dBeta,
+        dX
+    };
 }
 
 /**
  * [EARLY STOPPING] Maakt een DIEPE kopie van alle lerende parameters:
- * embeddings (Map), de output-head (W, b) en de attention-gewichten
- * (Wq, Wk, Wv). Wordt gebruikt om het beste epoch later terug te zetten.
+ * embeddings (Map), de output-head (W, b), het transformer-blok (LN₁/LN₂
+ * γ/β, attention Wq/Wk/Wv en feed-forward W₁/W₂). Wordt gebruikt om het
+ * beste epoch later terug te zetten.
  *
  * @param {Map<string, number[]>} embeddings
  * @param {LLMModel} model
- * @param {{wq: number[][], wk: number[][], wv: number[][]}} attentionWeights
+ * @param {Object} block - Het transformer-blok (createBlockParams).
  * @returns {Object} Snapshot met onafhankelijke kopieën (geen verwijzingen
  *          naar de live parameters).
  */
-function takeSnapshot(embeddings, model, attentionWeights) {
+function takeSnapshot(embeddings, model, block) {
     return {
         embeddings: new Map([...embeddings].map(([token, vector]) => [token, [...vector]])),
         weights: model.weights.map(row => [...row]),
         bias: [...model.bias],
-        wq: attentionWeights.wq.map(row => [...row]),
-        wk: attentionWeights.wk.map(row => [...row]),
-        wv: attentionWeights.wv.map(row => [...row])
+        ln1Gamma: [...block.layerNorm1.gamma],
+        ln1Beta: [...block.layerNorm1.beta],
+        ln2Gamma: [...block.layerNorm2.gamma],
+        ln2Beta: [...block.layerNorm2.beta],
+        wq: block.attention.wq.map(row => [...row]),
+        wk: block.attention.wk.map(row => [...row]),
+        wv: block.attention.wv.map(row => [...row]),
+        w1: block.feedForward.w1.map(row => [...row]),
+        w2: block.feedForward.w2.map(row => [...row])
     };
 }
 
 /**
  * [EARLY STOPPING] Zet een snapshot IN-PLACE terug (object-identiteit blijft
- * bewaard — de aanroeper krijgt dezelfde embeddings-Map en model-objecten
+ * bewaard — de aanroeper krijgt dezelfde embeddings-Map en model-/blok-objecten
  * terug, maar met de waarden van het beste epoch). Het vocabarium verandert
  * niet tijdens de training, dus de dimensies matchen altijd.
  *
  * @param {Object} snapshot - Resultaat van takeSnapshot().
  * @param {Map<string, number[]>} embeddings
  * @param {LLMModel} model
- * @param {{wq: number[][], wk: number[][], wv: number[][]}} attentionWeights
+ * @param {Object} block - Het transformer-blok (createBlockParams).
  */
-function restoreSnapshot(snapshot, embeddings, model, attentionWeights) {
+function restoreSnapshot(snapshot, embeddings, model, block) {
     for (const [token, vector] of snapshot.embeddings) {
         const target = embeddings.get(token);
         for (let j = 0; j < vector.length; j++) target[j] = vector[j];
@@ -210,9 +275,22 @@ function restoreSnapshot(snapshot, embeddings, model, attentionWeights) {
         for (let j = 0; j < model.weights[i].length; j++) model.weights[i][j] = snapshot.weights[i][j];
     }
     for (let k = 0; k < model.bias.length; k++) model.bias[k] = snapshot.bias[k];
+    for (let j = 0; j < block.layerNorm1.gamma.length; j++) {
+        block.layerNorm1.gamma[j] = snapshot.ln1Gamma[j];
+        block.layerNorm1.beta[j] = snapshot.ln1Beta[j];
+        block.layerNorm2.gamma[j] = snapshot.ln2Gamma[j];
+        block.layerNorm2.beta[j] = snapshot.ln2Beta[j];
+    }
     for (const name of ['wq', 'wk', 'wv']) {
         const source = snapshot[name];
-        const target = attentionWeights[name];
+        const target = block.attention[name];
+        for (let i = 0; i < target.length; i++) {
+            for (let j = 0; j < target[i].length; j++) target[i][j] = source[i][j];
+        }
+    }
+    for (const name of ['w1', 'w2']) {
+        const source = snapshot[name];
+        const target = block.feedForward[name];
         for (let i = 0; i < target.length; i++) {
             for (let j = 0; j < target[i].length; j++) target[i][j] = source[i][j];
         }
@@ -228,6 +306,8 @@ function restoreSnapshot(snapshot, embeddings, model, attentionWeights) {
  * @param {string[]} options.testTexts - Onziene teksten om de getrainde loss op
  *        te meten (één of meer; per-tekst meting zie testResults hieronder).
  * @param {number} options.dModel - Dimensie van de embeddings (even getal).
+ * @param {number} [options.dHidden=128] - Grootte van de verborgen FFN-laag
+ *        (non-lineaire verwerking per positie — stap C uit het roadmap).
  * @param {number} options.maxSequenceLength - Maximum aantal (input, target)-paren per segment.
  * @param {number} options.maxVocabSize - Maximum vocabulairegrootte (BPE).
  * @param {number} options.bpeMinimalMaxCount - Minimale paar-frequentie om door te mergen.
@@ -248,8 +328,11 @@ function restoreSnapshot(snapshot, embeddings, model, attentionWeights) {
  *             bestEpoch: number, bestValidationLoss: number,
  *             lossHistory: number[],
  *             model: LLMModel, embeddings: Map<string, number[]>,
- *             attentionWeights: {wq: number[][], wk: number[][], wv: number[][]} }}
+ *             block: Object, attentionWeights: {wq: number[][], wk: number[][], wv: number[][]} }}
  *          De leerresultaten + de getrainde artifacts (voor latere generatie).
+ *          `block` bevat ALLE transformer-blok-parameters (layerNorm1/2,
+ *          attention, feedForward); `attentionWeights` is een shortcut naar
+ *          block.attention (behouden voor backwards compatibiliteit).
  *          testLoss is het GEPOOLDE (posities-gewogen) gemiddelde over alle
  *          testteksten; testResults bevat de meting per tekst (loss NaN +
  *          positions 0 als een tekst geen bruikbare posities heeft).
@@ -262,6 +345,7 @@ export function trainModel({
     corpus,
     testTexts,
     dModel = 64,
+    dHidden = 128,
     maxSequenceLength = 100,
     maxVocabSize = 1200,
     bpeMinimalMaxCount = 2,
@@ -290,6 +374,10 @@ export function trainModel({
         console.error(`❌ Fout: earlyStoppingPatience moet een heel getal ≥ 0 zijn, kreeg ${earlyStoppingPatience}.`);
         return failResult();
     }
+    if (!Number.isInteger(dHidden) || dHidden <= 0) {
+        console.error(`❌ Fout: dHidden moet een positief geheel getal zijn, kreeg ${dHidden}.`);
+        return failResult();
+    }
     if (earlyStoppingPatience > 0 && validationSplit <= 0) {
         console.error("❌ Fout: earlyStoppingPatience heeft validationSplit > 0 nodig — zonder validatie-metingen is er niets om op te stoppen.");
         return failResult();
@@ -304,6 +392,7 @@ export function trainModel({
     console.log(`🎓 START TRAININGSLOOP (BACKPROP + ${optimizer.toUpperCase()})`);
     console.log("=======================================");
     console.log(`   epochs=${epochs}, learningRate=${learningRate}, seed=${seed}`);
+    console.log(`   dModel=${dModel}, dHidden=${dHidden} (verborgen FFN-laag)`);
     console.log(`   optimizer=${optimizer}, batchSize=${batchSize === 0 ? '0 (full-batch)' : batchSize}, validationSplit=${validationSplit}, earlyStoppingPatience=${earlyStoppingPatience}`);
 
     // 1. Tokenisatie: BPE leert het vocabulaire uit de corpus.
@@ -372,10 +461,12 @@ export function trainModel({
     const embeddings = initializeEmbeddingMatrix(vocabulary, dModel, rng);
     const peMatrix = createPositionalEncoding(maxSequenceLength, dModel);
     const model = new LLMModel(dModel, vocabulary.length, rng);
-    // ATTENTIE-INIT: bewust als LAATSTE — de RNG-orde (embeddings → W/b →
-    // attention Wq/Wk/Wv) is een contract voor reproduceerbaarheid: zelfde
-    // seed → zelfde initiële gewichten → zelfde loss-curve.
-    const attentionWeights = createAttentionWeights(dModel, rng);
+    // TRANSFORMER-BLOK-INIT: de RNG-orde (embeddings → W/b → attention
+    // Wq/Wk/Wv → feed-forward W₁/W₂) is een contract voor reproduceerbaarheid:
+    // zelfde seed → zelfde initiële gewichten → zelfde loss-curve. De
+    // LayerNorm-parameters (γ=1, β=0) zijn deterministisch en kosten GEEN
+    // rng-trekkingen (zie LayerNorm.js).
+    const block = createBlockParams(dModel, dHidden, rng);
 
     // Optimizer: Adam heeft interne state (momenten) die over ALLE batches en
     // epochs heen bewaard moet worden — daarom één keer vóór de lus aanmaken.
@@ -383,10 +474,12 @@ export function trainModel({
 
     /**
      * [STAP] Eén optimizer-stap over alle lerende parameters: embeddings, W,
-     * b én de attention-gewichten Wq/Wk/Wv. SGD en Adam delen dezelfde
-     * gradiënt-accumulators; alleen de update-formule verschilt.
+     * b én het volledige transformer-blok (LN₁/LN₂ γ/β, attention Wq/Wk/Wv,
+     * feed-forward W₁/W₂). SGD en Adam delen dezelfde gradiënt-accumulators;
+     * alleen de update-formule verschilt.
      */
-    const applyStep = (dWeights, dBias, dEmbeddings, dWq, dWk, dWv) => {
+    const applyStep = (grads) => {
+        const { dWeights, dBias, dEmbeddings, dWq, dWk, dWv, dW1, dW2, dGamma1, dBeta1, dGamma2, dBeta2 } = grads;
         if (adam) {
             adam.beginStep(); // t ← t + 1: ÉÉN keer per stap (bias-correctie)
             for (const [token, vector] of embeddings) {
@@ -394,18 +487,30 @@ export function trainModel({
             }
             adam.updateMatrix('weights', model.weights, dWeights, learningRate);
             adam.updateVector('bias', model.bias, dBias, learningRate);
-            adam.updateMatrix('wq', attentionWeights.wq, dWq, learningRate);
-            adam.updateMatrix('wk', attentionWeights.wk, dWk, learningRate);
-            adam.updateMatrix('wv', attentionWeights.wv, dWv, learningRate);
+            adam.updateMatrix('wq', block.attention.wq, dWq, learningRate);
+            adam.updateMatrix('wk', block.attention.wk, dWk, learningRate);
+            adam.updateMatrix('wv', block.attention.wv, dWv, learningRate);
+            adam.updateMatrix('w1', block.feedForward.w1, dW1, learningRate);
+            adam.updateMatrix('w2', block.feedForward.w2, dW2, learningRate);
+            adam.updateVector('ln1_gamma', block.layerNorm1.gamma, dGamma1, learningRate);
+            adam.updateVector('ln1_beta', block.layerNorm1.beta, dBeta1, learningRate);
+            adam.updateVector('ln2_gamma', block.layerNorm2.gamma, dGamma2, learningRate);
+            adam.updateVector('ln2_beta', block.layerNorm2.beta, dBeta2, learningRate);
         } else {
             for (const [token, vector] of embeddings) {
                 sgdUpdateVector(vector, dEmbeddings.get(token), learningRate);
             }
             sgdUpdateMatrix(model.weights, dWeights, learningRate);
             sgdUpdateVector(model.bias, dBias, learningRate);
-            sgdUpdateMatrix(attentionWeights.wq, dWq, learningRate);
-            sgdUpdateMatrix(attentionWeights.wk, dWk, learningRate);
-            sgdUpdateMatrix(attentionWeights.wv, dWv, learningRate);
+            sgdUpdateMatrix(block.attention.wq, dWq, learningRate);
+            sgdUpdateMatrix(block.attention.wk, dWk, learningRate);
+            sgdUpdateMatrix(block.attention.wv, dWv, learningRate);
+            sgdUpdateMatrix(block.feedForward.w1, dW1, learningRate);
+            sgdUpdateMatrix(block.feedForward.w2, dW2, learningRate);
+            sgdUpdateVector(block.layerNorm1.gamma, dGamma1, learningRate);
+            sgdUpdateVector(block.layerNorm1.beta, dBeta1, learningRate);
+            sgdUpdateVector(block.layerNorm2.gamma, dGamma2, learningRate);
+            sgdUpdateVector(block.layerNorm2.beta, dBeta2, learningRate);
         }
     };
 
@@ -434,24 +539,30 @@ export function trainModel({
             const dWeights = Array(dModel).fill(0).map(() => new Array(vocabulary.length).fill(0));
             const dBias = new Array(vocabulary.length).fill(0);
             const dEmbeddings = new Map(vocabulary.map(token => [token, new Array(dModel).fill(0)]));
-            const zeros = () => Array(dModel).fill(0).map(() => new Array(dModel).fill(0));
-            const dWq = zeros();
-            const dWk = zeros();
-            const dWv = zeros();
+            const zeros = (rows, cols = rows) => Array(rows).fill(0).map(() => new Array(cols).fill(0));
+            const dWq = zeros(dModel);
+            const dWk = zeros(dModel);
+            const dWv = zeros(dModel);
+            const dW1 = zeros(dModel, dHidden);
+            const dW2 = zeros(dHidden, dModel);
+            const dGamma1 = new Array(dModel).fill(0);
+            const dBeta1 = new Array(dModel).fill(0);
+            const dGamma2 = new Array(dModel).fill(0);
+            const dBeta2 = new Array(dModel).fill(0);
 
             // De batch-loss is het gewogen gemiddelde over de posities IN DEZE
             // batch: elk segment draagt bij met zijn aandeel n_i / n_batch.
             const batchPositions = batch.reduce((sum, seg) => sum + seg.inputTokens.length, 0);
 
             for (const { inputTokens, targetIndices } of batch) {
-                const forward = forwardSegment(inputTokens, embeddings, peMatrix, attentionWeights, model);
+                const forward = forwardSegment(inputTokens, embeddings, peMatrix, block, model);
                 if (!forward) return failResult();
 
                 // [Beoordeling] Cross-entropy over dit segment (gemiddelde).
                 const segmentLoss = crossEntropyLoss(forward.probabilities, targetIndices);
                 epochWeightedLoss += segmentLoss * forward.inputX.length;
 
-                const backward = backwardSegment(inputTokens, forward, targetIndices, attentionWeights, model);
+                const backward = backwardSegment(forward, targetIndices, block, model);
                 if (!backward) return failResult();
 
                 // [Accumulatie] Gewogen per segment-lengte binnen de batch.
@@ -471,19 +582,34 @@ export function trainModel({
                         dWv[i][j] += share * backward.dWv[i][j];
                     }
                 }
-                // De totale foutstroom t.o.v. inputX is de som van TWEE takken:
-                // de residual (dXHead gaat rechtstreeks terug naar X) en de
-                // attention (dX via Wq/Wk/Wv). Want X = E + PE en PE is
-                // constant: allebei stromen volledig terug naar de embeddings.
+                for (let i = 0; i < dModel; i++) {
+                    for (let k = 0; k < dHidden; k++) {
+                        dW1[i][k] += share * backward.dW1[i][k];
+                    }
+                }
+                for (let k = 0; k < dHidden; k++) {
+                    for (let i = 0; i < dModel; i++) {
+                        dW2[k][i] += share * backward.dW2[k][i];
+                    }
+                }
+                for (let j = 0; j < dModel; j++) {
+                    dGamma1[j] += share * backward.dGamma1[j];
+                    dBeta1[j] += share * backward.dBeta1[j];
+                    dGamma2[j] += share * backward.dGamma2[j];
+                    dBeta2[j] += share * backward.dBeta2[j];
+                }
+                // De totale foutstroom t.o.v. inputX (beide residual-takken al
+                // opgeteld in backwardSegment). Want X = E + PE en PE is
+                // constant: allebei stroomt volledig terug naar de embeddings.
                 for (let i = 0; i < inputTokens.length; i++) {
                     const gradVector = dEmbeddings.get(inputTokens[i]);
                     for (let j = 0; j < dModel; j++) {
-                        gradVector[j] += share * (backward.dXHead[i][j] + backward.dX[i][j]);
+                        gradVector[j] += share * backward.dX[i][j];
                     }
                 }
             }
 
-            applyStep(dWeights, dBias, dEmbeddings, dWq, dWk, dWv);
+            applyStep({ dWeights, dBias, dEmbeddings, dWq, dWk, dWv, dW1, dW2, dGamma1, dBeta1, dGamma2, dBeta2 });
         }
 
         // De epoch-loss is het gewogen gemiddelde over alle TRAININGSposities
@@ -502,7 +628,7 @@ export function trainModel({
             let weighted = 0;
             let positions = 0;
             for (const { inputTokens, targetIndices } of validationData) {
-                const forward = forwardSegment(inputTokens, embeddings, peMatrix, attentionWeights, model);
+                const forward = forwardSegment(inputTokens, embeddings, peMatrix, block, model);
                 if (!forward) return failResult();
                 weighted += crossEntropyLoss(forward.probabilities, targetIndices) * forward.inputX.length;
                 positions += forward.inputX.length;
@@ -516,7 +642,7 @@ export function trainModel({
             if (epochValidationLoss < bestValidationLoss) {
                 bestValidationLoss = epochValidationLoss;
                 bestEpoch = epoch;
-                bestSnapshot = takeSnapshot(embeddings, model, attentionWeights);
+                bestSnapshot = takeSnapshot(embeddings, model, block);
                 epochsWithoutImprovement = 0;
             } else {
                 epochsWithoutImprovement++;
@@ -539,7 +665,7 @@ export function trainModel({
     // worden teruggegeven (en door train.js worden opgeslagen) zijn dan die
     // van bestEpoch — niet die van het laatste epoch.
     if (bestSnapshot) {
-        restoreSnapshot(bestSnapshot, embeddings, model, attentionWeights);
+        restoreSnapshot(bestSnapshot, embeddings, model, block);
     }
 
     // 5. Evaluatie op de (ongeziene) TESTTEKSTEN: next-token prediction per
@@ -549,7 +675,7 @@ export function trainModel({
     //    testteksten; testResults bevat de meting per tekst.
     const testResults = testTexts.map(text => {
         const tokens = tokenizer.tokenizeText(vocabulary, text);
-        const { loss, positions } = evaluateNextTokenLoss(model, embeddings, peMatrix, attentionWeights, tokens, tokenizer);
+        const { loss, positions } = evaluateNextTokenLoss(model, embeddings, peMatrix, block, tokens, tokenizer);
         return { text, loss, positions };
     });
 
@@ -600,7 +726,10 @@ export function trainModel({
         lossHistory,
         model,
         embeddings,
-        attentionWeights
+        block,
+        // Backwards-compat-shortcut: ouder artifact-formaat gebruikte alleen
+        // de attention-gewichten (v2); newer code uses `block`.
+        attentionWeights: block.attention
     };
 }
 
@@ -608,19 +737,18 @@ export function trainModel({
  * Evalueert de next-token prediction-loss van een (getraind) model op een
  * willekeurige tokenreeks. Alleen posities met een bekend target-token
  * (index ≥ 0) worden meegerekend. De evaluatie spiegelt de TRAINING-FORWARD:
- * X → attention → X + O (residual) → head.
+ * X → transformer-blok (LN₁ → attention → + → LN₂ → FFN → +) → head.
  *
  * @param {LLMModel} model - Het (getrainde) model.
  * @param {Map<string, number[]>} embeddings - De (getrainde) embeddings.
  * @param {number[][]} peMatrix - De PE-matrix [maxLen x dModel].
- * @param {{wq: number[][], wk: number[][], wv: number[][]}} attentionWeights -
- *        De (getrainde) attention-gewichten.
+ * @param {Object} block - Het (getrainde) transformer-blok.
  * @param {string[]} tokens - De te evalueren tokenreeks.
  * @param {BPETokenizer} tokenizer - Voor token → index.
  * @returns {{ loss: number, positions: number }} De gemiddelde loss en het
  *          aantal meegetelde posities (loss = NaN als er geen zijn).
  */
-function evaluateNextTokenLoss(model, embeddings, peMatrix, attentionWeights, tokens, tokenizer) {
+function evaluateNextTokenLoss(model, embeddings, peMatrix, block, tokens, tokenizer) {
     if (tokens.length < 2) {
         return { loss: NaN, positions: 0 };
     }
@@ -634,18 +762,14 @@ function evaluateNextTokenLoss(model, embeddings, peMatrix, attentionWeights, to
         return { loss: NaN, positions: 0 };
     }
 
-    // Dezelfde attention-stap als tijdens het trainen: anders zou de test-loss
-    // een ánder model meten dan het eigenlijke getrainde model.
-    const { output: attnOutput } = attentionForward(inputX, attentionWeights);
-    if (!attnOutput) {
-        return { loss: NaN, positions: 0 };
-    }
-    const xAttn = addMatrices(inputX, attnOutput);
-    if (!xAttn) {
+    // Dezelfde transformer-blok-stap als tijdens het trainen: anders zou de
+    // test-loss een ánder model meten dan het eigenlijke getrainde model.
+    const { output: h2 } = blockForward(inputX, block);
+    if (!h2) {
         return { loss: NaN, positions: 0 };
     }
 
-    const { probabilities } = model.forwardPass(xAttn);
+    const { probabilities } = model.forwardPass(h2);
     if (!probabilities) {
         return { loss: NaN, positions: 0 };
     }

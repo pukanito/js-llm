@@ -1,5 +1,6 @@
 {
   "dModel": 64,
+  "dHidden": 128,
   "maxVocabSize": 1200,
   "maxSequenceLength": 100,
   "bpeMinimalMaxCount": 2,

@@ -65,8 +65,9 @@ elk token als volgende?". Zie `Softmax.js`.
 
 **Forward pass**
 De berekening die het model één keer doet om van input naar voorspelling te komen:
-`input → embeddings → + positie-encoding → attention (X → Q/K/V → X + O) →
-matrixvermenigvuldiging → softmax`. Zie `LLMModel.js` en `Attention.js`.
+`input → embeddings → + positie-encoding → transformer-blok (LN₁ → attention →
+residual → LN₂ → feed-forward → residual) → matrixvermenigvuldiging → softmax`.
+Zie `TransformerBlock.js`, `LLMModel.js` en `Attention.js`.
 
 **Gewichten (W) en bias (B)**
 De "leerbare" getallen van het model. Het model leert deze aan te passen zodat de
@@ -101,16 +102,60 @@ leren). Gemaskeerde scores worden op −Infinity gezet; softmax maakt die tot
 kans 0.
 
 **Residual connection (residuen-pad)**
-`X_attn = X + O`: de attention-output O wordt *opgeteld* bij de oorspronkelijke
-input X, zodat de eigen embedding en positie-info nooit verloren gaan. Dit maakt
-backpropagation veel stabieler (de foutstroom kan rechtstreeks doorstromen).
-In dit project expliciet zichtbaar in `TrainingLoop.js` en `TrainingPipeline.js`
-(hulpfunctie: `addMatrices` in `Matrix.js`).
+De attention-output O wordt *opgeteld* bij haar input ($h_1 = x + o$), en de
+feed-forward-output f bij haar input ($h_2 = h_1 + f$): de oorspronkelijke
+embedding- en positie-info gaan dus nooit verloren. Dit maakt backpropagation
+veel stabieler (de foutstroom kan rechtstreeks doorstromen). Het transformer-
+blok heeft er twee (één per sublaag) — zie `TransformerBlock.js` (hulpfunctie:
+`addMatrices` in `Matrix.js`).
 
 **Attention-gewichten (Wq, Wk, Wv)**
 De drie leerbare matrices [d_model × d_model] die X omzetten in Q, K en V.
 Ze worden mee getraind via backpropagation + SGD (`computeAttentionGradients`
-in `Backpropagation.js`) en opgeslagen in het model-artifact (versie 2).
+in `Backpropagation.js`) en opgeslagen in het model-artifact (versie 3).
+
+---
+
+## Het Transformer-blok (stap C)
+
+**Transformer-blok**
+De bouwsteen waaruit het model is opgebouwd: attention- en feed-forward-
+verwerking, elk omgeven door twee *residual* paden. De ketting (pre-LN-stijl):
+`x → LN₁ → attention → +x (residual) = h₁ → LN₂ → feed-forward → +h₁ (residual)
+= h₂ → head`. Elk residuen-pad laat de oorspronkelijke informatie direct
+doorstromen, zodat het model ook met veel lagen stackbaar en trainbaar blijft.
+Zie `TransformerBlock.js`.
+
+**LayerNorm (laagnormalisatie)**
+Een laag die vóór elke sublaag de schaal van élke positie-vector afzonderlijk
+fixeert: elke rij wordt genormaliseerd (gemiddelde 0, variantie 1) en daarna
+vermenigvuldigd/opgeteld met twee leerbare parameters γ ("gain") en β
+("shift"). γ begint op 1 en β op 0, zodat een vers blok precies start als
+"gewoon even doorstromen"; het model leert zelf waar normalisatie nuttig is.
+Dit stabiliseert de training (grote lr's worden houdbaar). In dit project
+*pre*-LN: de norm staat vóór de sublaag, zodat de residual-paden schoon
+blijven. Zie `LayerNorm.js`.
+
+**Feed-forward laag (FFN / MLP)**
+Een niet-lineaire "verwerk-laag" per positie: `X → W₁ → GELU → W₂`. W₁
+projecteert omhoog naar een bredere verborgen ruimte (`dHidden` = 128), GELU
+voegt de non-lineariteit toe, W₂ projecteert omlaag terug naar `dModel`. De
+attention verzamelt *context* (tussen posities); de feed-forward-laag
+*verwerkt* die per positie. Zonder deze laag was het model puur lineair en
+kon het geen complexe interacties tussen tokens leren. Zie `FeedForward.js`.
+
+**GELU (Gaussian Error Linear Unit)**
+Een gladde non-lineaire "knie" (activeringsfunctie): `GELU(x) = 0.5·x·(1 +
+tanh(√(2/π)·(x + 0.044715·x³)))`. Voor grote positieve x ≈ x (lineair), voor
+grote negatieve x ≈ 0 (afgesloten), en rond 0 een zachte overgang. Anders dan
+ReLU (dat hard afkapt bij 0) laat GELU kleine negatieve waarden zacht door —
+een elegante gradiënt overal, wat training stabieler maakt. Zie
+`FeedForward.js` (`gelu` + `geluDerivative`).
+
+**dHidden (verborgen grootte)**
+De breedte van de verborgen FFN-laag (standaard 128, configureerbaar via
+`dHidden` in `config/modelConfig.json`). Groter = meer expressievermogen,
+maar ook meer parameters en snellere memorisatie van het corpus.
 
 ---
 
@@ -135,7 +180,10 @@ backpropagation-stap de gradiënten dW en db voor het outputlaag-gewicht, dX —
 "foutstroom" die via X = embedding + PE helemaal terugvloeit naar de embeddings,
 zodat ook de *betekenis-representatie* per token leert — en (`computeAttentionGradients`)
 de gradiënten dWq, dWk en dWv voor de attention-laag, zodat het model leert
-*wie naar wie mag kijken*.
+*wie naar wie mag kijken*. Daarnaast (`computeFeedForwardGradients` en
+`computeLayerNormGradients`) de gradiënten dW₁/dW₂ voor de feed-forward-laag en
+dγ/dβ voor de twee LayerNorm-lagen, zodat het volledige transformer-blok end-to-end
+meeleert.
 
 **SGD (Stochastic Gradient Descent)**
 Het update-algoritme: "beweeg elke parameter een klein beetje in de richting die de

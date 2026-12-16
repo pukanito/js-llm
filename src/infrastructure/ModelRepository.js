@@ -9,9 +9,11 @@
  *
  * WAT WORDT OP GESLAGEN?
  *   - het vocabulaire (tokens, in volgorde),
- *   - de embeddings (token → vector), geleerd via backpropagation + SGD,
+ *   - de embeddings (token → vector), geleerd via backpropagation + optimizer,
  *   - de gewichten W en bias b van de output-laag,
- *   - de attention-gewichten Wq, Wk en Wv (één hoofd: [dModel × dModel] elk),
+ *   - het transformer-blok: de LayerNorm-parameters (γ, β per laag), de
+ *     attention-gewichten Wq, Wk en Wv (één hoofd: [dModel × dModel] elk)
+ *     en de feed-forward-gewichten W₁, W₂ (met de verborgen laag dHidden),
  *   - metadata (seed, epochs, learning rate, losses) voor reproduceerbaarheid.
  *
  * Gebruik: `train.js` slaat op via `saveTrainedModel` (na `npm run train`);
@@ -29,12 +31,15 @@ import { dirname } from 'node:path';
  *
  * GESCHIEDENIS:
  *   v1 — embeddings + W/b (vóór de attention-laag).
- *   v2 — plus attention-gewichten {wq, wk, wv}. Oude artifacts (v1) worden
- *        AFGEWEZEN met een duidelijke fout + hertrain-hint: een model zonder
- *        attention-gewichten kan de attention-stap niet uitvoeren, en
- *        dubbele ondersteuning zou verborgen bugs geven.
+ *   v2 — plus attention-gewichten {wq, wk, wv}.
+ *   v3 — plus het transformer-blok uit stap C: LayerNorm-parameters
+ *        {gamma, beta} per laag (LN₁, LN₂) en de feed-forward-gewichten
+ *        {w1, w2} (+ dHidden). Oude artifacts (v1/v2) worden AFGEWEZEN met
+ *        een duidelijke fout + hertrain-hint: een model zonder de nieuwe
+ *        lagen kan de transformer-blok-stap niet uitvoeren, en dubbele
+ *        ondersteuning zou verborgen bugs geven.
  */
-const ARTIFACT_VERSION = 2;
+const ARTIFACT_VERSION = 3;
 
 /**
  * SLAAT HET GETRAINDE MODEL OP als menselijk leesbaar JSON-bestand.
@@ -46,17 +51,25 @@ const ARTIFACT_VERSION = 2;
  *        (tussenliggende mappen worden automatisch aangemaakt).
  * @param {Object} parts - De te bewaren model-onderdelen.
  * @param {number} parts.dModel - Embedding-dimensie.
+ * @param {number} parts.dHidden - Grootte van de verborgen FFN-laag.
  * @param {string[]} parts.vocabulary - De tokens, in vocabulaire-orde.
  * @param {Map<string, number[]>} parts.embeddings - Token → embedding-vector.
  * @param {number[][]} parts.weights - Output-gewichten W [dModel × vocabSize].
  * @param {number[]} parts.bias - Output-bias b [vocabSize].
  * @param {{wq: number[][], wk: number[][], wv: number[][]}} parts.attentionWeights -
  *        Attention-gewichten, elk [dModel × dModel] (Attention.js).
+ * @param {{gamma: number[], beta: number[]}} parts.layerNorm1 -
+ *        LayerNorm-parameters van LN₁ (LayerNorm.js).
+ * @param {{gamma: number[], beta: number[]}} parts.layerNorm2 -
+ *        LayerNorm-parameters van LN₂ (LayerNorm.js).
+ * @param {{w1: number[][], w2: number[][]}} parts.feedForward -
+ *        Feed-forward-gewichten: W₁ [dModel × dHidden], W₂ [dHidden × dModel]
+ *        (FeedForward.js).
  * @param {Object} [parts.metadata={}] - Vrije metadata (seed, losses, ...).
  * @returns {Promise<string>} Het pad waarnaar opgeslagen is.
  * @throws {Error} Als het model incomplete of inconsistent is.
  */
-export async function saveTrainedModel(filePath, { dModel, vocabulary, embeddings, weights, bias, attentionWeights, metadata = {} }) {
+export async function saveTrainedModel(filePath, { dModel, dHidden, vocabulary, embeddings, weights, bias, attentionWeights, layerNorm1, layerNorm2, feedForward, metadata = {} }) {
     if (!(embeddings instanceof Map)) {
         throw new Error("Embeddings moeten een Map (token → vector) zijn bij het opslaan.");
     }
@@ -65,12 +78,16 @@ export async function saveTrainedModel(filePath, { dModel, vocabulary, embedding
         version: ARTIFACT_VERSION,
         savedAt: new Date().toISOString(),
         dModel,
+        dHidden,
         vocabSize: vocabulary.length,
         vocabulary: [...vocabulary],
         embeddings: Object.fromEntries(embeddings),
         weights,
         bias,
         attentionWeights,
+        layerNorm1,
+        layerNorm2,
+        feedForward,
         metadata
     };
 
@@ -139,6 +156,9 @@ function validateArtifact(artifact, label) {
         if (artifact.version === 1) {
             throw fail("version 1 (uit de tijd vóór de attention-laag) wordt niet meer ondersteund — hertrain met `npm run train`");
         }
+        if (artifact.version === 2) {
+            throw fail("version 2 (uit de tijd vóór de niet-lineaire verborgen laag) wordt niet meer ondersteund — hertrain met `npm run train`");
+        }
         throw fail(`verwachte artifact-versie ${ARTIFACT_VERSION}, kreeg ${artifact.version}`);
     }
 
@@ -183,5 +203,32 @@ function validateArtifact(artifact, label) {
             !matrix.every(row => Array.isArray(row) && row.length === dModel)) {
             throw fail(`attention-gewicht '${name}' moet een matrix [${dModel} × ${dModel}] zijn`);
         }
+    }
+
+    // Transformer-blok (v3+): LayerNorm-parameters en feed-forward-gewichten.
+    const { dHidden, layerNorm1, layerNorm2, feedForward } = artifact;
+    if (!Number.isInteger(dHidden) || dHidden <= 0) {
+        throw fail('dHidden (grootte van de verborgen FFN-laag) ontbreekt of is geen positief geheel getal');
+    }
+    for (const [name, params] of [['layerNorm1', layerNorm1], ['layerNorm2', layerNorm2]]) {
+        if (!params || typeof params !== 'object' || Array.isArray(params) ||
+            !Array.isArray(params.gamma) || params.gamma.length !== dModel ||
+            !Array.isArray(params.beta) || params.beta.length !== dModel ||
+            !params.gamma.every(Number.isFinite) || !params.beta.every(Number.isFinite)) {
+            throw fail(`${name} moet {gamma, beta} zijn met elk een finite vector [${dModel}]`);
+        }
+    }
+    if (!feedForward || typeof feedForward !== 'object' || Array.isArray(feedForward)) {
+        throw fail('feedForward (W₁, W₂) ontbreekt of is geen object');
+    }
+    const w1 = feedForward.w1;
+    const w2 = feedForward.w2;
+    if (!Array.isArray(w1) || w1.length !== dModel ||
+        !w1.every(row => Array.isArray(row) && row.length === dHidden)) {
+        throw fail(`feed-forward-gewicht 'w1' moet een matrix [${dModel} × ${dHidden}] zijn`);
+    }
+    if (!Array.isArray(w2) || w2.length !== dHidden ||
+        !w2.every(row => Array.isArray(row) && row.length === dModel)) {
+        throw fail(`feed-forward-gewicht 'w2' moet een matrix [${dHidden} × ${dModel}] zijn`);
     }
 }
