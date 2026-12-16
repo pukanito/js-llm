@@ -13,8 +13,9 @@ node --version          # >= 18 aanbevolen; zie .nvmrc
 # Pipeline draaien (forward pass — gebruikt het getrainde model als dat bestaat)
 npm start               # of: node src/main.js
 
-# Écht training: backpropagation + optimizer (SGD/Adam) over het corpus (~25 min);
-# het getrainde model wordt opgeslagen in models/trainedModel.json
+# Écht training: backpropagation + optimizer (SGD/Adam) over het corpus (~1 uur
+# met het huidige 35 KB-corpus; run 5 met 15 KB duurde ~25 min); het getrainde
+# model wordt opgeslagen in models/trainedModel.json
 npm run train           # of: node src/train.js
 
 # Tests draaien
@@ -41,8 +42,8 @@ De pipeline doorloopt acht stappen, die je terugvindt in de domein-laag:
 > ℹ️ **Twee modi:** `npm run train` voert de volledige **leer-lus** uit:
 > backpropagation + optimizer (SGD of Adam) over het corpus, met als doel
 > *next-token prediction*.
-> Je ziet de cross-entropy loss dalen van ~6.70 naar ~5.33 (run 5; de
-> training stopte via early stopping rond epoch 20, beste model: epoch 5)
+> Je ziet de cross-entropy loss dalen van ~7.25 naar ~6.08 (run 7; de
+> training stopte via early stopping rond epoch 33, beste model: epoch 8)
 > en de embeddings, het outputlaag-gewicht
 > (W, b), de attention-gewichten (Wq, Wk, Wv) én het transformer-blok
 > (LN₁/LN₂ γ/β en feed-forward W₁/W₂) end-to-end worden aangepast. Het resultaat wordt opgeslagen in
@@ -55,9 +56,11 @@ De pipeline doorloopt acht stappen, die je terugvindt in de domein-laag:
 > leert dan nog niet).
 > De loss-meting is in beide modi next-token cross-entropy — dezelfde schaal
 > als tijdens training — dus met het geladen model zie je de gepoold
-> testtekst-loss (7 onziene teksten) rond ~5.78 (getraind), tegen ~6.70
-> (willekeurig, ≈ ln(vocabulaire)). De ~5.33 uit de trainingsrun is de
-> *corpus*-loss, een andere meting dan die op de testteksten.
+> testtekst-loss (26 onziene teksten, v2-suite) rond ~6.39–6.49 (getraind),
+> tegen ~7.24 (willekeurig, ≈ ln(1401) — het run-7-vocabulaire komt hier
+> natuurlijk uit; het run-6-vocabulaire zat aan de destijds afgekapt max).
+> De ~6.08 uit de trainingsrun is de *corpus*-loss, een andere meting dan
+> die op de testteksten.
 
 ## 🎓 Training (backpropagation + optimizer)
 
@@ -183,9 +186,11 @@ Het project is bewust simplistisch. Dit zijn natuurlijke vervolgstappen:
 1. ~~Backpropagation + SGD~~ ✅ *gedaan:* `npm run train` (TrainingLoop.js).
 2. ~~Self-attention laag~~ ✅ *gedaan:* single-head causale attention met
    residual (`Attention.js`); multi-head en LayerNorm blijven open.
-3. ~~Groter corpus~~ ✅ *gedaan:* corpus ~3× (15,4 KB, 75 segmenten):
-   Aethel-vervolgen + twee zelfstandige verhalen, plus een bevroren suite van
-   7 onziene testteksten (`testTexts` in data/corpus.json).
+3. ~~Groter corpus~~ ✅ *gedaan (twee keer):* run 4: ~3× (15,4 KB, 75
+   segmenten); run 6: nogmaals ~2,3× (35,1 KB, 201 segmenten — Aethel-
+   vervolgen, zelfstandige verhalen én thematische blokken), plus een bevroren
+   testtekstensuite (`testTexts` in data/corpus.json) — inmiddels v2: de
+   oorspronkelijke 7 + 19 toegevoegde teksten = 26 (382 posities).
 4. ~~Niet-lineaire hidden laag~~ ✅ *gedaan (stap C):* pre-LN transformer-blok
    (`TransformerBlock.js`) met LayerNorm (`LayerNorm.js`) en een niet-lineaire
    verborgen feed-forward-laag met GELU (`FeedForward.js`, `dHidden: 128`).
@@ -199,15 +204,21 @@ Het project is bewust simplistisch. Dit zijn natuurlijke vervolgstappen:
 
 ## 📉 De loss verder verlagen
 
-Huidig niveau (run 5: Adam + mini-batches + early stopping + 3× corpus +
-transformer-blok/stap C; seed 42): corpus-loss **5.33**, gepoold testtekst-loss
-**~5.78**, beste validatie-loss **6.27** (epoch 5). Het toevalsniveau is ln(813)
-≈ **6.70** — het model zit ~0,9 nat onder toevalsniveau. Het transformer-blok
-heeft de capaciteit verhoogd (corpus-loss daalt verder dan run 4: 5.55), maar
-de generalisatie blijft gelijk: het kleine corpus is de bindende beperking.
-Gerangschikt naar *impact × moeite*:
+Huidig niveau (run 7: lager lr + langer geduld + niet-afkappend vocab +
+v2-testset; seed 42): corpus-loss **6.08**, gepoold testtekst-loss **~6.39**
+(v2-suite: 26 teksten / 382 posities), beste validatie-loss **6.80** (epoch
+8). Het toevalsniveau is ln(1401) ≈ **7.24** — het run-7-vocabulaire komt
+hier natuurlijk uit (de 1200-cap van run 5/6 kapte de merges af). Run-5/6/7-
+cijfers zijn daardoor niet absoluut vergelijkbaar; alleen de *afstand tot
+elk eigen toevalsniveau* zegt iets. Run 7: ~0,45 nat onder toevalsniveau op
+validatie en ~0,85 nat op de v2-testset (het run-6-artifact, dezelfde 26
+teksten: ~0,50 resp. ~0,73). Het overfitting-signaal is zwakker: beste epoch
+8 (run 6: 2) en de finale validatie-loss (7.07) blijft ónder toevalsniveau
+(run 6: 7.15, dáárboven). De hyperparameters (lr, patience, vocab-cap) waren
+dus inderdaad de bindende beperking — regulatie (dropout/weight decay) of
+een lr-schedule is de volgende stap. Gerangschikt naar *impact × moeite*:
 
-### A. Meer data — ✅ *gedaan:* corpus ~3× (run 4)
+### A. Meer data — ✅ *gedaan:* corpus ~3× (run 4) + nogmaals 2,3× (run 6)
 Het model leert geen patronen die er niet staan. Het corpus (was ~5,4 KB, één
 verhaal) is nu ~15,4 KB / 75 segmenten: Aethel-vervolgen + twee zelfstandige
 verhalen met gevarieerde zinsstructuren (dialoog, vragen, korte uitlatingen).
@@ -240,6 +251,56 @@ seed; de enige variabele is de corpusgrootte:*
   generaliseerde.
 - **Capaciteitsplafond:** de head is puur lineair; zonder meer
   modelcapaciteit kan extra data geen extra patronen dragen (zie stap C).
+
+*Run 6 — corpus nogmaals vergroot (35,1 KB, 201 segmenten; dezelfde seed en
+config als run 5):* de tokenizer raakte de `maxVocabSize`-max (813 → 1200
+tokens; toevalsniveau ln(V) steeg van ≈ 6.70 naar ≈ 7.09). Met 2,3× meer data
+per epoch (23 batches i.p.v. 9) en dezelfde lr bereikte het model zijn
+validatiepiek vrijwel direct — **epoch 2** (run 5: epoch 5) — en early
+stopping greep in rond epoch 17. Ten opzichte van het eigen toevalsniveau:
+validatiepiek ~0,5 nat (run 5: ~0,4) en gepoold test-loss ~0,8 nat (run 5:
+~0,9 — binnen de ruis van 7 korte testteksten). Lessen: (1) data is niet
+langer de *enkel*-bindende beperking — hyperparameters (lr 0.001, patience 15)
+en het vocabulaire-plafond zijn dat nu; (2) zonder regulatie versnelt meer
+data alleen de memorisatie.
+
+*Run 7 — de hyperparameters en het meetinstrument (lr 0,0003, patience 25,
+`maxVocabSize` 2000 → BPE komt natuurlijk uit op 1401 tokens; testset v2: 7
+bevroren + 19 nieuw = 26 teksten / 382 posities):* de lagere lr vertraagt de
+memorisatie zo ver dat de validatiepiek van epoch 2 naar **epoch 8** verschuift
+en de finale validatie-loss (7.07) ónder het eigen toevalsniveau blijft (run
+6: 7.15, dáárboven). Op de gezamenlijke v2-testset: run 7 ~**0,85 nat** onder
+eigen toevalsniveau vs ~0,73 voor het run-6-artifact (op validatie: ~0,45 vs
+~0,50 — gemengd signaal, maar de 5× grotere testset is de betrouwbaardere
+meting). Eén nuance: de kortste tekst ("Waar is mijn boek?", 5 posities)
+blijft de slechtste (7.44 > 7.245 toevalsniveau) — door de v2-testset is dat
+nu een zichtbare uitbijter i.p.v. onmeetbaar lawaai; zijn gewicht in het
+gepoold gemiddelde is klein (5/382 posities). Lessen: (1) de v2-testset
+maakte verschillen van ~0,1 nat meetbaar;
+(2) de hyperparameters waren inderdaad bindend — het overfitting-plafond
+verschoof van "te snelle piek" naar "restoverfitting", dus de volgende stap is
+expliciete regulatie (dropout/weight decay) of een lr-schedule, niet nog meer
+data of vocab.
+
+*Run 6 vs. run 7 — dezelfde v2-testset (26 teksten / 382 posities), maar elk
+met eigen vocabulaire en dus eigen toevalsniveau:*
+
+| | Run 6 | Run 7 |
+|---|---|---|
+| Vocabulaire | 1200 (afgekapt door cap) | 1401 (natuurlijk, cap 2000) |
+| Toevalsniveau ln(V) | ≈ 7,09 | ≈ 7,245 |
+| lr / patience | 0,001 / 15 | 0,0003 / 25 |
+| Initiële → finale corpus-loss | 6,99 → 5,57 | 7,245 → 6,08 |
+| Beste validatie | 6,59 (epoch 2) | 6,80 (epoch 8) |
+| Finale validatie | 7,15 — bóven toevalsniveau | 7,07 — ónder toevalsniveau |
+| Gepoold test-loss (v2-suite) | 6,36 | 6,39 |
+| Relatief: test onder eigen toevalsniveau | ~0,73 nat | **~0,85 nat** |
+| Relatief: validatiepiek onder toevalsniveau | ~0,50 nat | ~0,45 nat |
+
+De absolute test-loss van run 7 is iets *hoger* (6,39 vs 6,36) puur omdat zijn
+vocabulaire 17% groter is (hoger basisniveau); *relatief* generaliseert het
+run-7-model beter. De gemengde validatie (~0,50 vs ~0,45) valt binnen de ruis
+en weegt minder zwaar dan de 5× grotere testset.
 
 ### B. Optimizer — ✅ *gedaan:* Adam + mini-batches + validatie-split
 De training draaide oorspronkelijk **full-batch**: één gewichtsupdate *per epoch*
@@ -288,13 +349,17 @@ x → LN₁ → attention (Q/K/V) → +x (residual) = h₁
   meer capaciteit), maar de gepoold testtekst-loss bleef **~5.78** (run 4:
   5.72) en de validatie-piek kwam *vroeger* (epoch 5 i.p.v. 8). De extra
   capaciteit werd dus voornamelijk voor **memorisie** gebruikt, niet voor
-  generalisatie — met het huidige (kleine) corpus is de data weer de bindende
+  generalisatie — met het toen (kleine) corpus is de data weer de bindende
   beperking, niet de architectuur.
 - **Multi-head attention** en **weight tying** blijven open (zie hierboven).
 
-### D. Fijnafstemming — kleiner effect
-- `dModel` (64 → 128), `bpeMinimalMaxCount` en de vocabulairegrootte
-  (kleiner vocab → lager basisniveau, want ln(V) daalt).
+### D. Fijnafstemming — ✅ *gedeels:* lr/patience/vocab-cap (run 7); dModel open
+- ~~**lr/patience/vocab-cap**~~ ✅ *gedaan (run 7):* lr 0,001 → 0,0003,
+  patience 15 → 25 en `maxVocabSize` 1200 → 2000 (BPE komt natuurlijk uit op
+  1401). Resultaat: validatiepiek epoch 2 → 8, finale validatie weer ónder
+  toevalsniveau en ~0,12 nat relatieve winst op de v2-testset t.o.v. run 6.
+- `dModel` (64 → 128) en `bpeMinimalMaxCount` blijven open (kleiner vocab →
+  lager basisniveau, want ln(V) daalt).
 - ~~**Early stopping** op validatie-loss~~ ✅ *gedaan:* `earlyStoppingPatience`
   stopt de training zodra de validatie-loss een tijdje niet meer verbetert
   en zet het beste model (snapshot van het beste epoch) terug — de partner
@@ -304,12 +369,14 @@ x → LN₁ → attention (Q/K/V) → +x (residual) = h₁
 1. ~~**B** (mini-batches)~~ ✅ *gedaan* — plus **D** (early stopping):
    code-inspanning was bescheiden; de validatie-split maakte overfitting
    zichtbaar en early stopping lost het op.
-2. ~~**A** (corpus)~~ ✅ *gedaan* — data is het uiteindelijke plafond: het
-   corpus is ~3× groter (run 4).
+2. ~~**A** (corpus)~~ ✅ *gedaan* — het corpus is ~3× groter (run 4) en nogmaals
+   2,3× (run 6); het plafond is verschoven van data naar hyperparameters/regulatie
+   (run 7: lr/patience/vocab-cap), en de testset is inmiddels v2 (26 teksten /
+   382 posities — 5× stabieler meetinstrument).
 3. ~~**C** (hidden laag + LayerNorm)~~ ✅ *gedaan* — het pre-LN transformer-blok
    is geïmplementeerd en getraind (run 5). Het overfitting-signaal uit A was
    reëel: het blok vergroot de capaciteit (corpus-loss 5.55 → 5.33), maar op
-   het huidige kleine corpus werd die capaciteit vooral voor memorisie gebruikt
+   het toen kleine corpus werd die capaciteit vooral voor memorisie gebruikt
    — de generalisatie (gepoold test-loss ~5.78) bleef gelijk en de validatie-piek
    kwam zelfs iets eerder. Lessen voor erna: **D** (fijnafstemming: lager
    vocabulaire, regulatie, of nog meer data) is nu de bindende bottleneck.
@@ -324,7 +391,14 @@ werd de extra capaciteit vooral voor memorie gebruikt (gepoold test-loss
 bleef ~5.78, validatie-piek verschoof naar epoch 5). De conclusie: het
 capaciteitsplafond is opgeheven, maar het *dataplaafond* blijft bindend —
 daarom is nu D (fijnafstemming/data/regulatie) de volgende bottleneck, niet
-de architectuur.
+de architectuur. Run 6 (corpus nogmaals 2,3×, 35 KB) bevestigde dat: dezelfde
+config op meer data leverde een *vroegere* validatiepiek (epoch 2 i.p.v. 5)
+en een vocabulaire dat de max van 1200 raakte. D (run 7: lr 0,0003, patience
+25, vocab-cap 2000 → natuurlijk 1401; testset v2 met 26 teksten) bevestigde
+dat: de validatiepiek verschuof van epoch 2 naar 8, de finale validatie bleef
+onder toevalsniveau en de relative testwinst op de v2-suite was ~0,12 nat. De
+overgebleven winst zit in **regulatie** (dropout/weight decay) of een
+lr-schedule — niet in nog meer data of vocab.
 
 > ⚠️ **Les uit het experiment:** 300 epochs (i.p.v. 200) liet de corpus-loss
 > dalen (4.83 → 4.63) maar de testtekst-loss *stijgen* (5.70 → 6.03, erger

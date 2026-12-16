@@ -1,15 +1,15 @@
 {
   "dModel": 64,
   "dHidden": 128,
-  "maxVocabSize": 1200,
+  "maxVocabSize": 2000,
   "maxSequenceLength": 100,
   "bpeMinimalMaxCount": 2,
   "epochs": 200,
   "optimizer": "adam",
-  "learningRate": 0.001,
+  "learningRate": 0.0003,
   "batchSize": 8,
   "validationSplit": 0.1,
-  "earlyStoppingPatience": 15,
+  "earlyStoppingPatience": 25,
   "seed": 42,
   "modelPath": "models/trainedModel.json"
 }

@@ -195,7 +195,7 @@ Alle aanpasbare parameters op één plek, gegroepeerd naar hun rol. De kolom
 | :--- | :--- | :--- |
 | `dModel` | 64 | Embedding-dimensie; ook de breedte van de attention-gewichten ($W_q$, $W_k$, $W_v$) en de input van de output-head. Groter = meer capaciteit, maar ook meer parameters. |
 | `dHidden` | 128 | Breedte van de verborgen feed-forward-laag (stap C). Groter = meer expressiviteit (niet-lineaire capaciteit), maar ook meer parameters en snellere memorisatie. |
-| `maxVocabSize` | 1200 | Maximale vocabulairegrootte die de BPE-tokenizer mag leren. Kleiner vocab → lager basisniveau (want ln(V) daalt), maar grovere tokens. |
+| `maxVocabSize` | 2000 | Maximale vocabulairegrootte die de BPE-tokenizer mag leren. Kleiner vocab → lager basisniveau (want ln(V) daalt), maar grovere tokens. *De run-6-cap (1200) kapte de merges af; met 2000 komt BPE natuurlijk uit op 1401 (run 7).* |
 | `maxSequenceLength` | 100 | Maximaal aantal posities per trainingssegment (langere segmenten worden afgekapt); bepaalt ook de grootte van de PE-matrix. |
 | `bpeMinimalMaxCount` | 2 | Minimale parenfrequentie voordat een BPE-merge wordt uitgevoerd. Hoger = kleiner vocabulaire, grovere tokens. |
 
@@ -205,10 +205,10 @@ Alle aanpasbare parameters op één plek, gegroepeerd naar hun rol. De kolom
 | :--- | :--- | :--- |
 | `epochs` | 200 | Maximum aantal volledige doorlopen door de corpus (met early stopping meestal minder). |
 | `optimizer` | `adam` | `sgd` (vaste lr) of `adam` (adaptieve lr per parameter). |
-| `learningRate` | 0.001 | Stapgrootte lr. Te hoog → de loss oscilleert/divergeert; te laag → leert nauwelijks. Adam werkt doorgaans met een lagere lr dan SGD (standaard uit de Adam-paper: 0.001). |
+| `learningRate` | 0.0003 | Stapgrootte lr. Te hoog → de loss oscilleert/divergeert; te laag → leert nauwelijks. Adam werkt doorgaans met een lagere lr dan SGD (standaard uit de Adam-paper: 0.001). *Run 7: 0,0003 — de run-6-waarde (0,001) gaf een te vroege validatiepiek (epoch 2).* |
 | `batchSize` | 8 | 0 = full-batch; ≥ 1 = aantal segmenten per optimizer-stap. |
 | `validationSplit` | 0.1 | Fractie segmenten apart gehouden voor per-epoch validatie (0 = uit). |
-| `earlyStoppingPatience` | 15 | Stop na dit aantal opeenvolgende epochs zonder validatie-verbetering; het beste model wordt teruggezet (0 = uit; vereist `validationSplit` > 0). |
+| `earlyStoppingPatience` | 25 | Stop na dit aantal opeenvolgende epochs zonder validatie-verbetering; het beste model wordt teruggezet (0 = uit; vereist `validationSplit` > 0). |
 
 **Reproduceerbaarheid & pad**
 
@@ -228,6 +228,10 @@ Alle aanpasbare parameters op één plek, gegroepeerd naar hun rol. De kolom
 5. `model.forwardPass(h_2)` $\rightarrow$ logits $\rightarrow$ waarschijnlijkheden (via softmax).
 6. Beoordeling: cross-entropy loss (next-token prediction).
 
-**`npm run train` (`src/train.js` → `TrainingLoop.js`)** — de volledige **leer-lus**: bovenstaande forward pass, gevolgd door backpropagation en de optimizer (SGD of Adam), herhaald over `epochs` — inclusief validatie-meting, early stopping, evaluatie op een *bevroren suite van 7 onziene testteksten* (gepoold, posities-gewogen gemiddelde) en een ASCII loss-grafiek in de output. Met de standaardconfig en het 3×-corpus daalt de trainingsloss van $\approx 6.70$ ($\approx \ln 813$, het toevalsniveau) naar $\approx 5.33$; via early stopping stopt de training rond epoch 20 en wordt het beste model (epoch 5, validatie-loss $\approx 6.27$) teruggezet. De gepoold testtekst-loss is $\approx 5.78$.
+**`npm run train` (`src/train.js` → `TrainingLoop.js`)** — de volledige **leer-lus**: bovenstaande forward pass, gevolgd door backpropagation en de optimizer (SGD of Adam), herhaald over `epochs` — inclusief validatie-meting, early stopping, evaluatie op een *bevroren suite van 26 onziene testteksten* (v2: de oorspronkelijke 7 + 19 toegevoegd; gepoold, posities-gewogen gemiddelde) en een ASCII loss-grafiek in de output. Met de standaardconfig en het huidige corpus (201 segmenten, ~35 KB; run-7-vocabulaire 1401, niet meer afgekapt) daalt de trainingsloss van $\approx 7.24$ ($\approx \ln 1401$, het toevalsniveau) naar $\approx 6.08$; via early stopping stopt de training rond epoch 33 en wordt het beste model (epoch 8, validatie-loss $\approx 6.80$) teruggezet. De gepoold testtekst-loss is $\approx 6.39$.
 
 *Wat leerde stap C (transformer-blok)?* Vóór stap C (run 4, zonder blok) was de gepoold test-loss $\approx 5.72$ met validatie-piek op epoch 8. Met het blok (run 5) daalt de **corpus**-loss verder (5.55 → 5.33: het model *past* de trainingsdata beter dankzij de extra capaciteit), maar de **gepoold test**-loss bleef vrijwel gelijk ($\approx 5.78$) en de validatie-piek kwam zelfs *eerder* (epoch 5). De extra capaciteit werd dus voornamelijk voor **memorisie** van het kleine corpus gebruikt, niet voor generalisatie. Lessen: het *capaciteitsplafond* is opgeheven, maar het *dataplaafond* (~15 KB corpus, 813-token vocabulaire) blijft de bindende beperking. De volgende winst zit daarom niet in meer architectuur, maar in **D** (fijnafstemming): lager basisniveau via kleiner vocabulaire (ln(V) daalt), regulatie (eventueel dropout), of nog meer data.
+
+*En leerde de tweede corpusuitbreiding (run 6)?* Het nogmaals 2,3× vergroten van het corpus (35 KB, 201 segmenten) met dezelfde seed en config verschuof de validatiepiek naar **epoch 2** (run 5: epoch 5): zonder lagere learning rate of regulatie versnelt meer data alleen de memorisatie — de finale validatie-loss (7.15) lag zelfs boven het toevalsniveau. Ook raakte het vocabulaire de `maxVocabSize`-max (1200; toevalsniveau $\ln(1200) \approx 7.09$). Het bindende probleem is daarmee verschoven van *data* naar *hyperparameters en regulatie*: de volgende winst zit in een lagere lr, een hoger vocab-plafond en eventueel dropout/weight decay.
+
+*En leerde de hyperparameter-run (run 7)?* Lagere lr (0,001 → 0,0003), meer geduld (patience 15 → 25) en een niet-afkappend vocab-plafond (2000; BPE komt natuurlijk uit op 1401, toevalsniveau $\ln(1401) \approx 7.24$) verschoven de validatiepiek van epoch 2 naar **epoch 8** en hielden de finale validatie-loss (7.07) ónder het eigen toevalsniveau — het overfitting-signaal van run 6 was dus grotendeels een lr-probleem, niet een architectuurprobleem. Tegelijk groeide de testset naar v2 (7 → 26 teksten; 71 → 382 posities), waarmee het meetlawaai ~5× kromp: run 7 scoort ~0,85 nat onder eigen toevalsniveau op de v2-suite vs ~0,73 voor het run-6-artifact (op validatie: ~0,45 vs ~0,50 — gemengd, maar de grotere testset weegt zwaarder). Lessen: hyperparameters kunnen overfitting *vertragen*, maar niet opheffen; de volgende stap is expliciete regulatie (dropout/weight decay) of een lr-schedule.

@@ -27,8 +27,11 @@ Elk token heeft een **index** (positie in deze lijst), bijvoorbeeld `"bal" → i
 
 **Corpus**
 De verzamelde tekst waarvan de tokenizer leert. In dit project: een Nederlandstalige
-corpus van ~75 segmenten (`data/corpus.json`) — het verhaal "De Cyclus van Aethel"
-(met vervolgen) plus twee zelfstandige verhalen met gevarieerde zinsstructuren.
+corpus van 201 segmenten / ~35 KB (`data/corpus.json`) — het verhaal "De Cyclus van
+Aethel" (met vervolgen), zelfstandige verhalen én thematische blokken (alledaags
+leven, weer/seizoenen, dialoog, cijfers/tijd, dieren/tuin, stad/reis, emoties,
+spreekwoorden). De bevroren testtekstensuite staat los in `testTexts` (v2:
+26 teksten — de oorspronkelijke 7 + 19 toegevoegd; 382 posities).
 
 ---
 
