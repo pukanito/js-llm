@@ -1,0 +1,60 @@
+import { test, describe } from 'node:test';
+import assert from 'node:assert';
+import { BPETokenizer } from '../src/Tokenizer.js';
+
+describe('Tokenizer', () => {
+
+    test('BPETokenizer initialization creates a vocabulary of characters', () => {
+        const corpus = "aabbcc";
+        const tokenizer = new BPETokenizer(corpus, 10);
+        
+        // Initial tokens should be unique characters from corpus
+        assert.deepStrictEqual([...tokenizer.initialTokenSet].sort(), ['a', 'b', 'c']);
+    });
+
+    test('tokenizeText splits known text into existing tokens', () => {
+        const corpus = "hello world";
+        const tokenizer = new BPETokenizer(corpus, 50);
+        // Train it briefly (minimalMaxCount=1 ensures it runs)
+        tokenizer.train(corpus, 1);
+
+        // Test tokenization with the learned tokens
+        // Note: BPE might merge things differently based on frequency, 
+        // but let's check if it produces an array of strings.
+        const result = tokenizer.tokenizeText(tokenizer.finalTokenSet, "hello");
+        
+        assert.ok(Array.isArray(result), 'Result should be an array');
+        assert.ok(result.length > 0, 'Result should not be empty');
+        result.forEach(token => assert.strictEqual(typeof token, 'string'));
+    });
+
+    test('getTokenIndex returns correct index or -1', () => {
+        const corpus = "abc";
+        const tokenizer = new BPETokenizer(corpus, 5);
+        tokenizer.finalTokenSet = ['a', 'b', 'c'];
+
+        assert.strictEqual(tokenizer.getTokenIndex('a'), 0);
+        assert.strictEqual(tokenizer.getTokenIndex('c'), 2);
+        assert.strictEqual(tokenizer.getTokenIndex('d'), -1);
+        assert.strictEqual(tokenizer.getTokenIndex(''), -1);
+    });
+
+    test('hasToken returns true/false correctly', () => {
+        const tokenizer = new BPETokenizer("x", 5);
+        tokenizer.finalTokenSet = ['x', 'y'];
+
+        assert.strictEqual(tokenizer.hasToken('x'), true);
+        assert.strictEqual(tokenizer.hasToken('y'), true);
+        assert.strictEqual(tokenizer.hasToken('z'), false);
+    });
+
+    test('countPairs counts adjacent tokens correctly', () => {
+        const tokenizer = new BPETokenizer('abc', 10);
+        const pairs = tokenizer.countPairs(['a', 'b', 'a']);
+        
+        // 'ab' appears once, 'ba' appears once
+        assert.strictEqual(pairs['ab'], 1);
+        assert.strictEqual(pairs['ba'], 1);
+        assert.strictEqual(pairs['aa'], undefined);
+    });
+});

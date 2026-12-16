@@ -1,5 +1,16 @@
 /**
- * Model.js - Definitie van de neurale netwerkarchitectuur (forward pass).
+ * Model.js - STAP 4 VAN DE LLM-PIPELINE: De eigenlijke "hersenen".
+ *
+ * WAT DOET DIT BESTAND?
+ * Eén enkel lineair laagje (gewichten + bias) dat de input-vector
+ * omzet in scores voor élk token in het vocabulaire, en die omzet in
+ * waarschijnlijkheden via softmax. In een échte transformer zit hier een
+ * stapel self-attention-lagen + feed-forward netwerken, maar de basisprincipes
+ * zijn identisch: in → matrixvermenigvuldiging → softmax.
+ *
+ * IMPORTANT: de gewichten zijn in deze POC *willekeurig* — het model leert nog
+ * niet (geen backpropagation). De forward pass toont alleen WAT er zou gebeuren
+ * met een (hypothetisch) getraind model.
  */
 
 // Gebruikt MathUtils voor lineaire algebra
@@ -7,7 +18,17 @@ import { matrixMultiply, addVectors, softmax } from './MathUtils.js';
 
 
 export class LLMModel {
+    /**
+     * @param {number} dModel - Dimensie van de input-vectoren (embeddings + PE).
+     * @param {number} vocabSize - Grootte van het vocabulaire (aantal output-klassen).
+     */
     constructor(dModel, vocabSize) {
+        if (!Number.isInteger(dModel) || dModel <= 0) {
+            throw new RangeError(`dModel moet een positief geheel getal zijn, kreeg: ${dModel}`);
+        }
+        if (!Number.isInteger(vocabSize) || vocabSize <= 0) {
+            throw new RangeError(`vocabSize moet een positief geheel getal zijn, kreeg: ${vocabSize}`);
+        }
         this.dModel = dModel; // Input/Output dimensie van de laag (bijv. 64)
         this.vocabSize = vocabSize; // Grootte van het vocabulaire (aantal mogelijke outputs)
 
@@ -26,11 +47,24 @@ export class LLMModel {
     }
 
     /**
-     * Simuleert de forward pass: Logits = X @ W + B
-     * @param {Array<Array<number>>} inputTensorX - De positioneel geëncodeerde input (X).
-     * @returns {{logits: Array<Array<number>>, probabilities: Array<Array<number>>}} Het resultaat.
+     * FORWARD PASS: van input-vector naar voorspelling per token.
+     *
+     * STAPPEN (zie ook GLOSSARY.md "Forward pass" en "Logits"):
+     *   1. logits = X @ W   (matrixvermenigvuldiging: elke input-vector wordt
+     *                         een score-vector van lengte vocabSize)
+     *   2. + bias           (optionele verschuiving per output-token)
+     *   3. softmax         (scores → waarschijnlijkheden die optellen tot 1.0)
+     *
+     * @param {number[][]} inputTensorX - Input-matrix [sequentie-lengte × dModel].
+     * @returns {{logits: number[][]|null, probabilities: number[][]|null}}
+     *          Bij fout: beide null. Anders: ruwe scores en waarschijnlijkheden.
      */
     forwardPass(inputTensorX) {
+        if (!Array.isArray(inputTensorX) || inputTensorX.length === 0) {
+            console.error("Fout: inputTensorX is leeg of geen array.");
+            return { logits: null, probabilities: null };
+        }
+
         // 1. Bereken logits = X @ W
         const logitsMatrix = matrixMultiply(inputTensorX, this.weights);
 

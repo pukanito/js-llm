@@ -1,10 +1,12 @@
 {
-  "name": "maak-een-naam",
+  "name": "neural-js",
   "version": "1.0.0",
-  "description": "Zet een omschrijving neer",
+  "description": "Een onderwijsgericht proof-of-concept van een klein taalmodel (LLM) in puur JavaScript — zonder dependencies.",
   "type": "module",
   "scripts": {
+    "start": "node src/index.js",
+    "test": "node --test tests/"
   },
-  "dependencies": {
-  }
+  "keywords": ["llm", "transformer", "education", "bpe", "javascript", "poc"],
+  "license": "MIT"
 }

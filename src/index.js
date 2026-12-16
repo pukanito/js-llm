@@ -1,10 +1,25 @@
-// src/index.js - De centrale orkestrator voor de LLM POC pipeline
+/**
+ * index.js - De PIPELINE-ORKESTRATOR: hoe de losse bouwstenen samenkomen.
+ *
+ * DIT BESTAND TOONT DE VOLLEDIGE STROOM VAN EEN KLEIN TAALMODEL:
+ *
+ *   [Stap 1] Tekst → tokens          (Tokenizer.js / BPE)
+ *   [Stap 2] Tokens → vectoren        (EmbeddingManager.js)
+ *   [Stap 3] Posities-info toevoegen  (PositionalEncoder.js: sinusgolven)
+ *   [Stap 4] Input + PE → X-vector    (element-wise optellen)
+ *   [Stap 5] X → logit-scores         (Model.js: matrixvermenigvuldiging)
+ *   [Stap 6] Scores → waarschijnlijkheden (softmax, MathUtils.js)
+ *   [Stap 7] Beoordeling: hoe goed was de voorspelling? (cross-entropy loss)
+ *
+ * Zonder deze file zou je de losse onderdelen wel hebben, maar niet zien
+ * HOE ze samen een (mini-)LLM vormen.
+ */
 
 import { BPETokenizer } from './Tokenizer.js';
 import { createPositionalEncoding } from './PositionalEncoder.js';
 import { initializeEmbeddingMatrix } from './EmbeddingManager.js';
 import { LLMModel } from './Model.js';
-import { addVectors } from './MathUtils.js';
+import { addVectors, crossEntropyLoss } from './MathUtils.js';
 
 // --- Configuratie ---
 const CORPUS = `
@@ -82,7 +97,8 @@ function runPOC() {
 
         if (probabilities) {
             // 1. Bepaal de ware token indices voor de testsequentie
-            const trueTokenIndices = tokenSequence.map(token => tokenizer.finalTokenSet.get(token));
+            //    Gebruik de tokenizer-API (getTokenIndex) i.p.v. internals.
+            const trueTokenIndices = tokenSequence.map(token => tokenizer.getTokenIndex(token));
 
             // De output is een waarschijnlijkheidsverdeling over het gehele vocabulaire voor elke positie in de sequentie.
             console.log("✅ Succesvol! Forward pass voltooid.");

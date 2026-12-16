@@ -1,5 +1,14 @@
 /**
- * MathUtils.js - Hulpmiddelen voor Lineaire Algebra (Tensorbewerkingen).
+ * MathUtils.js - HULPMIDDEL-BOEKJE VOOR ALLES WISKUNDIGES.
+ *
+ * Dit bestand bevat de kleine bouwstenen waarmee het model rekent:
+ * matrixvermenigvuldiging (de kern van elk neuraal netwerk), vectors optellen,
+ * softmax (scores → waarschijnlijkheden) en cross-entropy (de "fout-score").
+ *
+ * ALLE FUNCTIES ZIJ PUUR: dezelfde input geeft altijd dezelfde output, en ze
+ * hebben geen neveneffecten. Dat maakt ze makkelijk te testen.
+ *
+ * THEORIE: zie GLOSSARY.md onder "Softmax", "Logits" en "Cross-Entropy".
  */
 
 /**
@@ -78,12 +87,20 @@ export function crossEntropyLoss(probabilities, trueTokenIndices) {
     const sequenceLength = probabilities.length;
 
     for (let i = 0; i < sequenceLength; i++) {
-        const p_i = probabilities[i][trueTokenIndices[i]]; // Waarschijnlijkheid van de ware klasse
+        const idx = trueTokenIndices[i];
+        // Bescherming tegen onbekende tokens (indexOf levert -1) en log(0):
+        if (!Number.isInteger(idx) || idx < 0 || idx >= probabilities[i].length) {
+            console.warn(`Waarschuwing: ware index ${idx} op positie ${i} is buiten het bereik — overgeslagen als fout.`);
+            totalLoss -= Math.log(1e-12);
+            continue;
+        }
+
+        const p_i = probabilities[i][idx]; // Waarschijnlijkheid van de ware klasse
         if (p_i > 0) {
             totalLoss -= Math.log(p_i); // Negatieve log-waarschijnlijkheid
         } else {
             // Handelen tegen log(0) door een zeer kleine epsilon te gebruiken
-            totalLoss -= Math.log(1e-12); 
+            totalLoss -= Math.log(1e-12);
         }
     }
 
