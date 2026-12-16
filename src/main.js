@@ -3,7 +3,7 @@
  *
  * DIT BESTAND DOET ZO WEINIG MOGELIJK:
  *   1. Lees `config/modelConfig.json` (hyperparameters).
- *   2. Lees `data/corpus.json` (trainingsmateriaal + testtekst).
+ *   2. Lees `data/corpus.json` (trainingsmateriaal + bevroren testtekstensuite).
  *   3. Laad het getrainde model (indien aanwezig) — opgeslagen door
  *      `npm run train` via ModelRepository.
  *   4. Roep de applicatielaag aan: `runPipeline(...)`.
@@ -45,7 +45,7 @@ async function main() {
 
     const result = runPipeline({
         corpus: data.corpus,
-        testText: data.testText,
+        testTexts: data.testTexts,
         dModel: config.dModel,
         maxSequenceLength: config.maxSequenceLength,
         maxVocabSize: config.maxVocabSize,

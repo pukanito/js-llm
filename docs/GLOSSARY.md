@@ -26,8 +26,9 @@ De volledige lijst van tokens die het model kent (bijv. `['a', 'b', 'the', ...]`
 Elk token heeft een **index** (positie in deze lijst), bijvoorbeeld `"bal" → index 42`.
 
 **Corpus**
-De verzamelde tekst waarvan de tokenizer leert. In dit project: het korte Nederlandstalige
-verhaal "De Cyclus van Aethel" (`data/corpus.json`).
+De verzamelde tekst waarvan de tokenizer leert. In dit project: een Nederlandstalige
+corpus van ~75 segmenten (`data/corpus.json`) — het verhaal "De Cyclus van Aethel"
+(met vervolgen) plus twee zelfstandige verhalen met gevarieerde zinsstructuren.
 
 ---
 

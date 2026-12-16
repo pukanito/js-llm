@@ -10,7 +10,7 @@ describe('TrainingPipeline (application)', () => {
             corpus,
             // "abc" → 3 tokens ('a','b','c'): genoeg (input, target)-paren
             // voor next-token loss. ("aab" is in dit vocabulaire 1 token.)
-            testText: "abc",
+            testTexts: ["abc"],
             dModel: 8,
             maxSequenceLength: 10,
             maxVocabSize: 10,
@@ -27,7 +27,7 @@ describe('TrainingPipeline (application)', () => {
         const corpus = "aabbcc aabbcc aabbcc";
         const result = runPipeline({
             corpus,
-            testText: "aab", // 1 token → geen (input, target)-paar
+            testTexts: ["aab"], // 1 token → geen (input, target)-paar
             dModel: 8,
             maxSequenceLength: 10,
             maxVocabSize: 10,
@@ -63,7 +63,7 @@ describe('TrainingPipeline (application)', () => {
         // gebruikt (het vocabulaire komt uit het artifact).
         const result = runPipeline({
             corpus: "nonsens",
-            testText: "de bal",
+            testTexts: ["de bal"],
             dModel,
             maxSequenceLength: 10,
             maxVocabSize: 10,
@@ -75,5 +75,70 @@ describe('TrainingPipeline (application)', () => {
         assert.deepStrictEqual(result.tokenSequence, ['de', ' ', 'bal']);
         assert.strictEqual(typeof result.loss, 'number');
         assert.ok(!Number.isNaN(result.loss), 'Loss should not be NaN');
+    });
+
+    test('runPipeline evalueert ALLE testteksten (per tekst + gepoold gemiddelde)', () => {
+        const vocabulary = ['de', 'bal', 'op', 'mat', ' '];
+        const dModel = 4;
+        const trainedModel = {
+            version: 2,
+            dModel,
+            vocabSize: vocabulary.length,
+            vocabulary,
+            embeddings: Object.fromEntries(
+                vocabulary.map(token => [token, [0.1, 0.2, 0.3, 0.4]])
+            ),
+            weights: Array.from({ length: dModel }, () => new Array(vocabulary.length).fill(0.05)),
+            bias: new Array(vocabulary.length).fill(0.01),
+            attentionWeights: {
+                wq: Array.from({ length: dModel }, () => new Array(dModel).fill(0.02)),
+                wk: Array.from({ length: dModel }, () => new Array(dModel).fill(-0.02)),
+                wv: Array.from({ length: dModel }, () => new Array(dModel).fill(0.01))
+            },
+            metadata: {}
+        };
+
+        const result = runPipeline({
+            corpus: "nonsens",
+            testTexts: ["de bal", "op mat"],
+            dModel,
+            maxSequenceLength: 10,
+            maxVocabSize: 10,
+            bpeMinimalMaxCount: 1,
+            trainedModel
+        });
+
+        assert.strictEqual(result.testResults.length, 2, 'Eén meting per testtekst');
+        assert.strictEqual(result.testResults[0].text, 'de bal');
+        assert.strictEqual(result.testResults[1].text, 'op mat');
+        assert.ok(Number.isFinite(result.testResults[0].loss), 'Eerste tekst: finite loss');
+        assert.ok(Number.isFinite(result.testResults[1].loss), 'Tweede tekst: finite loss');
+
+        // Gepoold gemiddelde = som(loss × posities) / som(posities).
+        const expected = result.testResults.reduce((som, r) => som + r.loss * r.positions, 0)
+            / result.testResults.reduce((som, r) => som + r.positions, 0);
+        assert.ok(
+            Math.abs(result.testLoss - expected) < 1e-9,
+            `testLoss moet het posities-gewogen gemiddelde zijn: ${result.testLoss} vs ${expected}`
+        );
+    });
+
+    test('runPipeline met ongeldige testTexts → fail-fast (NaN + lege testResults)', () => {
+        const originalError = console.error;
+        console.error = () => {};
+        try {
+            const result = runPipeline({
+                corpus: "aabbcc",
+                testTexts: [],
+                dModel: 4,
+                maxSequenceLength: 10,
+                maxVocabSize: 10,
+                bpeMinimalMaxCount: 1
+            });
+            assert.ok(Number.isNaN(result.loss), 'Lege testTexts: loss NaN');
+            assert.deepStrictEqual(result.testResults, [], 'Lege testresultaten');
+        } finally {
+            console.error = originalError;
+        }
     });
 });

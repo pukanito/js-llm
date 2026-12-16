@@ -64,7 +64,7 @@ function failResult() {
     return {
         initialLoss: NaN, finalLoss: NaN, testLoss: NaN,
         validationLoss: NaN, validationHistory: [],
-        lossHistory: [], tokenSequence: [],
+        lossHistory: [], testResults: [],
         model: null, embeddings: null, attentionWeights: null
     };
 }
@@ -225,7 +225,8 @@ function restoreSnapshot(snapshot, embeddings, model, attentionWeights) {
  *
  * @param {Object} options
  * @param {string} options.corpus - De trainingscorpus (tekst, met [EOS]-grenzen).
- * @param {string} options.testText - Ongeziene tekst om de getrainde loss te meten.
+ * @param {string[]} options.testTexts - Onziene teksten om de getrainde loss op
+ *        te meten (één of meer; per-tekst meting zie testResults hieronder).
  * @param {number} options.dModel - Dimensie van de embeddings (even getal).
  * @param {number} options.maxSequenceLength - Maximum aantal (input, target)-paren per segment.
  * @param {number} options.maxVocabSize - Maximum vocabulairegrootte (BPE).
@@ -242,12 +243,16 @@ function restoreSnapshot(snapshot, embeddings, model, attentionWeights) {
  *        model terug (0 = uit; vereist validationSplit > 0).
  * @param {number} options.seed - RNG-zade voor reproduceerbare initialisatie.
  * @returns {{ initialLoss: number, finalLoss: number, testLoss: number,
+ *             testResults: Array<{text: string, loss: number, positions: number}>,
  *             validationLoss: number, validationHistory: number[],
  *             bestEpoch: number, bestValidationLoss: number,
- *             lossHistory: number[], tokenSequence: string[],
+ *             lossHistory: number[],
  *             model: LLMModel, embeddings: Map<string, number[]>,
  *             attentionWeights: {wq: number[][], wk: number[][], wv: number[][]} }}
  *          De leerresultaten + de getrainde artifacts (voor latere generatie).
+ *          testLoss is het GEPOOLDE (posities-gewogen) gemiddelde over alle
+ *          testteksten; testResults bevat de meting per tekst (loss NaN +
+ *          positions 0 als een tekst geen bruikbare posities heeft).
  *          validationLoss/validationHistory zijn NaN/leeg als validationSplit = 0;
  *          bestEpoch/bestValidationLoss dan 0/NaN. Met early stopping is het
  *          teruggegeven model het model van bestEpoch (niet dat van het
@@ -255,7 +260,7 @@ function restoreSnapshot(snapshot, embeddings, model, attentionWeights) {
  */
 export function trainModel({
     corpus,
-    testText,
+    testTexts,
     dModel = 64,
     maxSequenceLength = 100,
     maxVocabSize = 1200,
@@ -287,6 +292,11 @@ export function trainModel({
     }
     if (earlyStoppingPatience > 0 && validationSplit <= 0) {
         console.error("❌ Fout: earlyStoppingPatience heeft validationSplit > 0 nodig — zonder validatie-metingen is er niets om op te stoppen.");
+        return failResult();
+    }
+    if (!Array.isArray(testTexts) || testTexts.length === 0 ||
+        !testTexts.every(text => typeof text === 'string' && text.trim().length > 0)) {
+        console.error("❌ Fout: testTexts moet een niet-lege array van niet-lege teksten zijn — zonder testteksten is er niets te meten.");
         return failResult();
     }
 
@@ -532,11 +542,26 @@ export function trainModel({
         restoreSnapshot(bestSnapshot, embeddings, model, attentionWeights);
     }
 
-    // 5. Evaluatie op de (ongeziene) testtekst: next-token prediction, alleen
-    //    posities met een BEKEND target-token tellen mee (onbekende tokens
-    //    krijgen geen zinvolle straf — zie Loss.js).
-    const testTokens = tokenizer.tokenizeText(vocabulary, testText);
-    const testResult = evaluateNextTokenLoss(model, embeddings, peMatrix, attentionWeights, testTokens, tokenizer);
+    // 5. Evaluatie op de (ongeziene) TESTTEKSTEN: next-token prediction per
+    //    tekst, alleen posities met een BEKEND target-token tellen mee
+    //    (onbekende tokens krijgen geen zinvolle straf — zie Loss.js). De
+    //    gepoolde testLoss is het posities-gewogen gemiddelde over alle
+    //    testteksten; testResults bevat de meting per tekst.
+    const testResults = testTexts.map(text => {
+        const tokens = tokenizer.tokenizeText(vocabulary, text);
+        const { loss, positions } = evaluateNextTokenLoss(model, embeddings, peMatrix, attentionWeights, tokens, tokenizer);
+        return { text, loss, positions };
+    });
+
+    let weightedTestLoss = 0;
+    let totalTestPositions = 0;
+    for (const { loss, positions } of testResults) {
+        if (Number.isFinite(loss) && positions > 0) {
+            weightedTestLoss += loss * positions;
+            totalTestPositions += positions;
+        }
+    }
+    const testLoss = totalTestPositions > 0 ? weightedTestLoss / totalTestPositions : NaN;
 
     const validationLoss = validationHistory.length > 0
         ? validationHistory[validationHistory.length - 1]
@@ -551,22 +576,28 @@ export function trainModel({
     if (bestEpoch > 0) {
         console.log(`   -> Best epoch:     ${bestEpoch}/${epochs} — validatie-loss ${bestValidationLoss.toFixed(4)}${bestEpoch < epochs ? ' (early stopping actief)' : ''}`);
     }
-    if (!Number.isNaN(testResult.loss)) {
-        console.log(`   -> Testtekst loss:  ${testResult.loss.toFixed(4)} (${testResult.positions} bekende posities)`);
+    if (Number.isFinite(testLoss)) {
+        console.log(`   -> Testteksten loss: ${testLoss.toFixed(4)} (${totalTestPositions} bekende posities over ${testResults.length} testteksten)`);
+        testResults.forEach(({ text, loss, positions }, index) => {
+            const weergave = Number.isFinite(loss)
+                ? `${loss.toFixed(4)} (${positions} posities)`
+                : 'n.v.t. (geen bekende tokens)';
+            console.log(`      ${index + 1}. "${text}" → ${weergave}`);
+        });
     } else {
-        console.log("   -> Testtekst loss:  n.v.t. (geen bekende tokens)");
+        console.log("   -> Testteksten loss: n.v.t. (geen bekende tokens in de testteksten)");
     }
 
     return {
         initialLoss,
         finalLoss,
-        testLoss: testResult.loss,
+        testLoss,
+        testResults,
         validationLoss,
         validationHistory,
         bestEpoch,
         bestValidationLoss: bestSnapshot ? bestValidationLoss : NaN,
         lossHistory,
-        tokenSequence: testTokens,
         model,
         embeddings,
         attentionWeights

@@ -4,7 +4,7 @@
  * Spiegelbeeld van main.js (de demo-run), maar dan voor ECHT leren:
  *   1. Lees `config/modelConfig.json` (hyperparameters: epochs, lr, optimizer,
  *      batchSize, validationSplit, seed).
- *   2. Lees `data/corpus.json` (trainingsmateriaal + testtekst).
+ *   2. Lees `data/corpus.json` (trainingsmateriaal + bevroren testtekstensuite).
  *   3. Roep de applicatielaag aan: `trainModel(...)`.
  *   4. Sla het getrainde model op als JSON-artifact (ModelRepository), zodat
  *      `npm start` (de pipeline) het kan hergebruiken.
@@ -35,7 +35,7 @@ async function main() {
 
     const result = trainModel({
         corpus: data.corpus,
-        testText: data.testText,
+        testTexts: data.testTexts,
         dModel: config.dModel,
         maxSequenceLength: config.maxSequenceLength,
         maxVocabSize: config.maxVocabSize,
@@ -75,7 +75,8 @@ async function main() {
                 validationLoss: result.validationLoss,
                 bestEpoch: result.bestEpoch,
                 bestValidationLoss: result.bestValidationLoss,
-                testLoss: result.testLoss
+                testLoss: result.testLoss,
+                testResults: result.testResults
             }
         });
         console.log(`💾 Getraind model opgeslagen: ${relativePath}`);

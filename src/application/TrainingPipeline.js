@@ -37,13 +37,16 @@ import { addMatrices } from '../domain/math/Matrix.js';
 import { crossEntropyLoss } from '../domain/model/Loss.js';
 
 /**
- * Voert de volledige mini-LLM-pipeline uit op de gegeven corpus en testtekst.
+ * Voert de volledige mini-LLM-pipeline uit op de gegeven corpus en testteksten.
  *
  * @param {Object} options
  * @param {string} options.corpus - De trainingscorpus (tekst). Alleen nodig in
  *        de fallback-modus (geen `trainedModel`); in de getrainde-modus wordt
  *        het vocabulaire uit het artifact gebruikt.
- * @param {string} options.testText - De tekst die getokeniseerd en beoordeeld wordt.
+ * @param {string[]} options.testTexts - De onziene teksten (één of meer) die
+ *        getokeniseerd en beoordeeld worden. De EERSTE tekst doorloopt de
+ *        volledige acht-staps-walkthrough; alle teksten worden geëvalueerd
+ *        (testResults) en het gepoolde gemiddelde (testLoss) gerapporteerd.
  * @param {number} options.dModel - Dimensie van de embeddings (even getal).
  * @param {number} options.maxSequenceLength - Maximale sequentie-lengte.
  * @param {number} options.maxVocabSize - Maximum vocabulairegrootte (BPE).
@@ -53,12 +56,23 @@ import { crossEntropyLoss } from '../domain/model/Loss.js';
  *        ({dModel, vocabulary, embeddings, weights, bias, attentionWeights}).
  *        Bij opgave gebruikt de pipeline dat in plaats van BPE-training +
  *        willekeurige initialisatie.
- * @returns {{ loss: number|NaN, tokenSequence: string[] }} Resultaat voor de caller.
+ * @returns {{ loss: number|NaN, tokenSequence: string[],
+ *             testResults: Array<{text: string, loss: number, positions: number}>,
+ *             testLoss: number|NaN }} Resultaat voor de caller. `loss` en
+ *        `tokenSequence` horen bij de eerste testtekst; `testLoss` is het
+ *        gepoolde (posities-gewogen) gemiddelde over alle testteksten.
  */
-export function runPipeline({ corpus, testText, dModel = 64, maxSequenceLength = 100, maxVocabSize = 1200, bpeMinimalMaxCount = 2, trainedModel = null }) {
+export function runPipeline({ corpus, testTexts, dModel = 64, maxSequenceLength = 100, maxVocabSize = 1200, bpeMinimalMaxCount = 2, trainedModel = null }) {
     console.log("=======================================");
     console.log("🚀 START POC PIPELINE");
     console.log("=======================================");
+
+    // Fail-fast op de testteksten: zonder bruikbare tekst is er niets te tonen.
+    if (!Array.isArray(testTexts) || testTexts.length === 0 ||
+        !testTexts.every(text => typeof text === 'string' && text.trim().length > 0)) {
+        console.error("❌ Fout: testTexts moet een niet-lege array zijn van niet-lege teksten.");
+        return { loss: NaN, tokenSequence: [], testResults: [], testLoss: NaN };
+    }
     if (trainedModel) {
         console.log("   → MODUS: GETRAINDEMODEL (artifact geladen uit JSON)");
     } else {
@@ -66,18 +80,21 @@ export function runPipeline({ corpus, testText, dModel = 64, maxSequenceLength =
     }
 
     // 1. Tokenisatie — met het geladen vocabulaire, of door BPE te trainen.
+    //    De walkthrough (stap 2-6) draait op de EERSTE testtekst; de overige
+    //    testteksten worden onderaan (TESTSET) geëvalueerd.
+    const walkthroughText = testTexts[0];
     let vocabulary;
     let tokenSequence;
     if (trainedModel) {
         console.log("\n--- Stap 1: Tokenisatie (geladen vocabulaire) ---");
         vocabulary = new Vocabulary(trainedModel.vocabulary);
-        tokenSequence = greedyLongestMatch(vocabulary.toArray(), testText);
+        tokenSequence = greedyLongestMatch(vocabulary.toArray(), walkthroughText);
     } else {
         console.log("\n--- Stap 1: Tokenisatie (BPE-training op de corpus) ---");
         const tokenizer = new BPETokenizer(corpus, maxVocabSize);
         tokenizer.train(corpus, bpeMinimalMaxCount);
         vocabulary = tokenizer.getVocabulary();
-        tokenSequence = tokenizer.tokenizeText(vocabulary.toArray(), testText);
+        tokenSequence = tokenizer.tokenizeText(vocabulary.toArray(), walkthroughText);
     }
 
     // 2. Initialisatie van Embeddings en PE Matrix
@@ -110,7 +127,7 @@ export function runPipeline({ corpus, testText, dModel = 64, maxSequenceLength =
         inputTensorX = generateInputTensor(tokenSequence, embeddingMatrix, positionalEncodingMatrix);
     } catch (err) {
         console.error(`❌ Fout: input-tensor kon niet gegenereerd worden: ${err.message}`);
-        return { loss: NaN, tokenSequence };
+        return { loss: NaN, tokenSequence, testResults: [], testLoss: NaN };
     }
 
     console.log("✅ Succesvol! De input tensor X is gegenereerd.");
@@ -123,12 +140,12 @@ export function runPipeline({ corpus, testText, dModel = 64, maxSequenceLength =
     const { output: attnOutput, attention } = attentionForward(inputTensorX, attentionWeights);
     if (!attnOutput || !attention) {
         console.error("❌ Fout: attention forward pass mislukt.");
-        return { loss: NaN, tokenSequence };
+        return { loss: NaN, tokenSequence, testResults: [], testLoss: NaN };
     }
     const xAttn = addMatrices(inputTensorX, attnOutput);
     if (!xAttn) {
         console.error("❌ Fout: residual (X + O) kon niet berekend worden.");
-        return { loss: NaN, tokenSequence };
+        return { loss: NaN, tokenSequence, testResults: [], testLoss: NaN };
     }
     console.log("✅ Succesvol! Attention berekend (causaal masker toegepast).");
     // Educative blik: naar welke positie kijkt de LAATSTE positie het meest?
@@ -154,7 +171,7 @@ export function runPipeline({ corpus, testText, dModel = 64, maxSequenceLength =
 
     if (!probabilities) {
         console.error("Fout bij de forward pass.");
-        return { loss: NaN, tokenSequence };
+        return { loss: NaN, tokenSequence, testResults: [], testLoss: NaN };
     }
 
     console.log("✅ Succesvol! Forward pass voltooid.");
@@ -162,18 +179,96 @@ export function runPipeline({ corpus, testText, dModel = 64, maxSequenceLength =
 
     // 6. Bereken de Loss: NEXT-TOKEN prediction — op positie i voorspelt het
     //    model het token tᵢ₊₁ (targets 1 opgeschoven). Dat is exact dezelfde
-    //    meting als de leer-lus in TrainingLoop.js gebruikt, zodat "npm start"
-    //    en "npm run train" over dezelfde schaal praten. De laatste positie
+    //    meting als de leer-lus in TrainingLoop.js gebruikt (evaluateNextTokenLoss),
+    //    zodat "npm start" en "npm run train" over dezelfde schaal praten: alleen
+    //    posities met een BEKEND target-token tellen mee; de laatste positie
     //    heeft geen volgend token en telt dus niet mee.
-    if (tokenSequence.length < 2) {
-        console.error("❌ Fout: testtekst levert minder dan 2 tokens op — geen (input, target)-paar.");
-        return { loss: NaN, tokenSequence };
-    }
-    const lossProbabilities = probabilities.slice(0, -1);
-    const trueTokenIndices = tokenSequence.slice(1).map(token => vocabulary.indexOf(token));
-    const loss = crossEntropyLoss(lossProbabilities, trueTokenIndices);
-    console.log(`\n--- METING ---`);
-    console.log(`✅ Cross-Entropy Loss: ${loss.toFixed(4)} (Laag is beter)`);
 
-    return { loss, tokenSequence };
+    // Van probabilities + tokens naar de (gefilterde) next-token loss.
+    function lossFromProbabilities(probs, tokens) {
+        const lossProbabilities = probs.slice(0, -1);
+        const allTargets = tokens.slice(1).map(token => vocabulary.indexOf(token));
+        const validProbs = [];
+        const validTargets = [];
+        for (let i = 0; i < lossProbabilities.length; i++) {
+            const target = allTargets[i];
+            if (Number.isInteger(target) && target >= 0 && target < lossProbabilities[i].length) {
+                validProbs.push(lossProbabilities[i]);
+                validTargets.push(target);
+            }
+        }
+        if (validProbs.length === 0) {
+            return { loss: NaN, positions: 0 };
+        }
+        return { loss: crossEntropyLoss(validProbs, validTargets), positions: validProbs.length };
+    }
+
+    // Volledige forward-pass + loss voor een willekeurige tokenreeks (voor de
+    // extra testteksten; de eerste tekst is hierboven stap-voor-stap doorlopen).
+    function measureTokenSequence(tokens) {
+        if (tokens.length < 2) {
+            return { loss: NaN, positions: 0 };
+        }
+        let inputX;
+        try {
+            inputX = generateInputTensor(tokens.slice(0, tokens.length - 1), embeddingMatrix, positionalEncodingMatrix);
+        } catch {
+            return { loss: NaN, positions: 0 };
+        }
+        const { output: attnOutput } = attentionForward(inputX, attentionWeights);
+        if (!attnOutput) {
+            return { loss: NaN, positions: 0 };
+        }
+        const xAttn = addMatrices(inputX, attnOutput);
+        if (!xAttn) {
+            return { loss: NaN, positions: 0 };
+        }
+        const { probabilities: probs } = model.forwardPass(xAttn);
+        if (!probs) {
+            return { loss: NaN, positions: 0 };
+        }
+        return lossFromProbabilities(probs, tokens);
+    }
+
+    if (tokenSequence.length < 2) {
+        console.error("❌ Fout: eerste testtekst levert minder dan 2 tokens op — geen (input, target)-paar.");
+        return { loss: NaN, tokenSequence, testResults: [], testLoss: NaN };
+    }
+
+    const walkthroughMeasurement = lossFromProbabilities(probabilities, tokenSequence);
+    console.log(`\n--- METING ---`);
+    console.log(`✅ Cross-Entropy Loss: ${walkthroughMeasurement.loss.toFixed(4)} (Laag is beter — ${walkthroughMeasurement.positions} bekende posities)`);
+
+    // 7. DE TESTSET: alle testteksten evalueren met dezelfde meting. De eerste
+    //    tekst is hierboven al doorlopen; de rest gaat door measureTokenSequence.
+    const testResults = [{ text: walkthroughText, ...walkthroughMeasurement }];
+    for (let i = 1; i < testTexts.length; i++) {
+        const tokens = greedyLongestMatch(vocabulary.toArray(), testTexts[i]);
+        testResults.push({ text: testTexts[i], ...measureTokenSequence(tokens) });
+    }
+
+    let weightedLoss = 0;
+    let totalPositions = 0;
+    for (const { loss, positions } of testResults) {
+        if (Number.isFinite(loss) && positions > 0) {
+            weightedLoss += loss * positions;
+            totalPositions += positions;
+        }
+    }
+    const testLoss = totalPositions > 0 ? weightedLoss / totalPositions : NaN;
+
+    console.log(`\n--- TESTSET (${testResults.length} testteksten) ---`);
+    testResults.forEach(({ text, loss, positions }, index) => {
+        const weergave = Number.isFinite(loss)
+            ? `${loss.toFixed(4)} (${positions} posities)`
+            : 'n.v.t. (geen bekende tokens)';
+        console.log(`   ${index + 1}. "${text}" → ${weergave}`);
+    });
+    if (Number.isFinite(testLoss)) {
+        console.log(`   → Gepoold gemiddelde: ${testLoss.toFixed(4)} (${totalPositions} posities)`);
+    } else {
+        console.log("   → Gepoold gemiddelde: n.v.t. (geen bekende tokens)");
+    }
+
+    return { loss: walkthroughMeasurement.loss, tokenSequence, testResults, testLoss };
 }

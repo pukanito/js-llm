@@ -16,7 +16,7 @@ describe('TrainingLoop (application)', () => {
     test('de loss daalt over de epochs (backpropagation + SGD werkt)', () => {
         const result = trainModel({
             corpus,
-            testText: "de bal",
+            testTexts: ["de bal"],
             dModel: 8,
             maxSequenceLength: 20,
             maxVocabSize: 25,
@@ -42,7 +42,7 @@ describe('TrainingLoop (application)', () => {
     test('trainModel levert de getrainde artifacts en een test-loss', () => {
         const result = trainModel({
             corpus,
-            testText: "de bal",
+            testTexts: ["de bal"],
             dModel: 8,
             maxSequenceLength: 20,
             maxVocabSize: 25,
@@ -55,7 +55,8 @@ describe('TrainingLoop (application)', () => {
         assert.ok(result.model !== null, 'Model teruggegeven');
         assert.ok(result.embeddings instanceof Map, 'Embeddings teruggegeven');
         assert.ok(result.embeddings.size > 0, 'Embeddings-map niet leeg');
-        assert.ok(Array.isArray(result.tokenSequence), 'Testtekst-getokens teruggegeven');
+        assert.ok(Array.isArray(result.testResults), 'Testresultaten teruggegeven');
+        assert.strictEqual(result.testResults.length, 1, 'Eén meting per testtekst');
         // "de" en "bal" komen voor in het corpus → bekende targets → finite loss.
         assert.ok(Number.isFinite(result.testLoss), `Test-loss finite, kreeg ${result.testLoss}`);
         // Attention-artifact (v2): drie vierkante matrices [dModel × dModel].
@@ -68,10 +69,60 @@ describe('TrainingLoop (application)', () => {
         }
     });
 
+    test('testTexts: per-tekst meting + gepoold (posities-gewogen) gemiddelde', () => {
+        const result = trainModel({
+            corpus,
+            testTexts: ["de bal", "op de mat"],
+            dModel: 8,
+            maxSequenceLength: 20,
+            maxVocabSize: 25,
+            bpeMinimalMaxCount: 2,
+            epochs: 20,
+            learningRate: 0.5,
+            seed: 7
+        });
+
+        assert.strictEqual(result.testResults.length, 2, 'Eén meting per testtekst');
+        assert.strictEqual(result.testResults[0].text, 'de bal', 'Teksten in de opgegeven volgorde');
+        assert.strictEqual(result.testResults[1].text, 'op de mat');
+        for (const { text, loss, positions } of result.testResults) {
+            assert.ok(Number.isFinite(loss), `"${text}": loss finite`);
+            assert.ok(positions > 0, `"${text}": minstens één bekende positie`);
+        }
+
+        // Gepoold gemiddelde = som(loss × posities) / som(posities) — niet het
+        // simpele gemiddelde per tekst.
+        const expected = result.testResults.reduce((som, r) => som + r.loss * r.positions, 0)
+            / result.testResults.reduce((som, r) => som + r.positions, 0);
+        assert.ok(
+            Math.abs(result.testLoss - expected) < 1e-9,
+            `testLoss moet het posities-gewogen gemiddelde zijn: ${result.testLoss} vs ${expected}`
+        );
+    });
+
+    test('testtekst zonder bekende tokens: NaN-meetwaarde, uit de pooling gehouden', () => {
+        const result = trainModel({
+            corpus,
+            testTexts: ["de bal", "zzz"],
+            dModel: 8,
+            maxSequenceLength: 20,
+            maxVocabSize: 25,
+            bpeMinimalMaxCount: 2,
+            epochs: 10,
+            learningRate: 0.5,
+            seed: 7
+        });
+
+        assert.ok(Number.isNaN(result.testResults[1].loss), '"zzz": geen bekende tokens → loss NaN');
+        assert.strictEqual(result.testResults[1].positions, 0, '"zzz": nul meegetelde posities');
+        // De pooling negeert deze tekst volledig: testLoss = de meting van "de bal".
+        assert.strictEqual(result.testLoss, result.testResults[0].loss, 'Pooling overslaat tekst zonder posities');
+    });
+
     test('dezelfde seed geeft exact dezelfde loss-curve (reproduceerbaarheid)', () => {
         const options = {
             corpus,
-            testText: "de bal",
+            testTexts: ["de bal"],
             dModel: 8,
             maxSequenceLength: 20,
             maxVocabSize: 25,
@@ -98,7 +149,7 @@ describe('TrainingLoop (application)', () => {
     test('mini-batches: Adam leert en de loss daalt over de epochs', () => {
         const result = trainModel({
             corpus: bigCorpus,
-            testText: "de bal",
+            testTexts: ["de bal"],
             dModel: 8,
             maxSequenceLength: 20,
             maxVocabSize: 25,
@@ -121,7 +172,7 @@ describe('TrainingLoop (application)', () => {
     test('validationSplit: validatiehistorie gevuld en los van de corpus-loss', () => {
         const result = trainModel({
             corpus: bigCorpus,
-            testText: "de bal",
+            testTexts: ["de bal"],
             dModel: 8,
             maxSequenceLength: 20,
             maxVocabSize: 25,
@@ -148,7 +199,7 @@ describe('TrainingLoop (application)', () => {
     test('validationSplit 0: validatiehistorie leeg en validatieLoss NaN', () => {
         const result = trainModel({
             corpus,
-            testText: "de bal",
+            testTexts: ["de bal"],
             dModel: 8,
             maxSequenceLength: 20,
             maxVocabSize: 25,
@@ -167,7 +218,7 @@ describe('TrainingLoop (application)', () => {
     test('onbekende optimizer of ongeldige batchSize/validationSplit → fail-fast', () => {
         const base = {
             corpus,
-            testText: "de bal",
+            testTexts: ["de bal"],
             dModel: 8,
             maxSequenceLength: 20,
             maxVocabSize: 25,
@@ -195,10 +246,39 @@ describe('TrainingLoop (application)', () => {
         }
     });
 
+    test('ongeldige testTexts → fail-fast', () => {
+        const base = {
+            corpus,
+            testTexts: ["de bal"],
+            dModel: 8,
+            maxSequenceLength: 20,
+            maxVocabSize: 25,
+            bpeMinimalMaxCount: 2,
+            epochs: 3,
+            learningRate: 0.5,
+            seed: 5
+        };
+
+        const originalError = console.error;
+        console.error = () => {};
+        try {
+            const leeg = trainModel({ ...base, testTexts: [] });
+            assert.ok(Number.isNaN(leeg.finalLoss), 'Lege testTexts: fail-resultaat');
+
+            const geenArray = trainModel({ ...base, testTexts: 'de bal' });
+            assert.ok(Number.isNaN(geenArray.finalLoss), 'String i.p.v. array: fail-resultaat');
+
+            const witteTekst = trainModel({ ...base, testTexts: ["   "] });
+            assert.ok(Number.isNaN(witteTekst.finalLoss), 'Witte tekst: fail-resultaat');
+        } finally {
+            console.error = originalError;
+        }
+    });
+
     test('mini-batches + Adam: zelfde seed geeft exact dezelfde run (reproduceerbaarheid)', () => {
         const options = {
             corpus: bigCorpus,
-            testText: "de bal",
+            testTexts: ["de bal"],
             dModel: 8,
             maxSequenceLength: 20,
             maxVocabSize: 25,
@@ -233,7 +313,7 @@ describe('TrainingLoop (application)', () => {
 
     const variedOptions = {
         corpus: variedCorpus,
-        testText: "woord0_0 woord0_1",
+        testTexts: ["woord0_0 woord0_1"],
         dModel: 8,
         maxSequenceLength: 20,
         maxVocabSize: 250,
@@ -279,7 +359,7 @@ describe('TrainingLoop (application)', () => {
     test('earlyStoppingPatience zonder validationSplit → fail-fast', () => {
         const base = {
             corpus,
-            testText: "de bal",
+            testTexts: ["de bal"],
             dModel: 8,
             maxSequenceLength: 20,
             maxVocabSize: 25,

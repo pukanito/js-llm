@@ -72,9 +72,10 @@ function printLossCurve(history, width = 60, height = 10) {
  * loss-curve als ASCII-grafiek.
  *
  * @param {{ initialLoss: number, finalLoss: number, testLoss: number,
+ *           testResults?: Array<{text: string, loss: number, positions: number}>,
  *           validationLoss?: number, bestEpoch?: number,
  *           bestValidationLoss?: number,
- *           lossHistory: number[], tokenSequence: string[] }} result -
+ *           lossHistory: number[] }} result -
  *          Resultaat van `trainModel` (TrainingLoop.js).
  */
 export function printTrainingResult(result) {
@@ -89,12 +90,18 @@ export function printTrainingResult(result) {
     if (result.bestEpoch > 0) {
         console.log(`Beste model:      epoch ${result.bestEpoch} — validatie-loss ${result.bestValidationLoss.toFixed(4)} (teruggezet via early stopping)`);
     }
-    if (Number.isFinite(result.testLoss)) {
-        console.log(`Testtekst loss:  ${result.testLoss.toFixed(4)} (ongeziene tekst)`);
+    if (Array.isArray(result.testResults) && result.testResults.length > 0) {
+        const gepoold = Number.isFinite(result.testLoss) ? result.testLoss.toFixed(4) : 'n.v.t.';
+        console.log(`Testteksten loss: ${gepoold} (gepoold, posities-gewogen gemiddelde over ${result.testResults.length} onziene teksten)`);
+        result.testResults.forEach(({ text, loss, positions }, index) => {
+            const weergave = Number.isFinite(loss)
+                ? `${loss.toFixed(4)} (${positions} posities)`
+                : 'n.v.t. (geen bekende tokens)';
+            console.log(`   ${index + 1}. "${text}" → ${weergave}`);
+        });
     } else {
-        console.log("Testtekst loss:  n.v.t. (geen bekende tokens in de testtekst)");
+        console.log("Testteksten loss: n.v.t. (geen testresultaten)");
     }
-    console.log(`Testtekst tokens (${result.tokenSequence.length}):`, result.tokenSequence.join(" | "));
 
     if (Array.isArray(result.lossHistory) && result.lossHistory.length > 0) {
         printLossCurve(result.lossHistory);
