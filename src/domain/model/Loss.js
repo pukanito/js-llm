@@ -51,3 +51,63 @@ export function crossEntropyLoss(probabilities, trueTokenIndices) {
 
     return totalLoss / sequenceLength; // Gemiddelde over de sequentie
 }
+
+/**
+ * Bereken de GRADIENT van de cross-entropy loss t.o.v. de logits.
+ *
+ * WAT DOET DIT? Dit is het hart van backpropagation: hoe moet elke logit
+ * veranderen om de loss te verkleinen? Het antwoord verrassend elegant —
+ * en berust op een klassiekresultaat uit de calculus (kettingregel op
+ * softmax + cross-entropy):
+ *
+ *   dLogits[i][j] = probabilities[i][j] - onehot(i, j)
+ *
+ * oftewel: "de voorspelde kans min de gewenste kans (1 voor het juiste
+ * token, 0 voor de rest)". Voorspelde je het juiste token met 90%, dan is
+ * de gradient -0.1 (kleine correctie); met 1% dan is die +0.99 (grote
+ * correctie). De gradient "duwt" de logit van het juiste token omhoog en
+ * die van de rest omlaag.
+ *
+ * NOTE: deze functie geeft de gradient t.o.v. de SOM over de sequentie
+ * (zonder deling door n). `Backpropagation.computeGradients` deelt door
+ * de sequentie-lengte, zodat de gradient overeenkomt met de GEMIDDELDE
+ * loss die `crossEntropyLoss` retourneert.
+ *
+ * @param {number[][]} probabilities - Softmax-output [sequentie-lengte x vocabulairegrootte].
+ * @param {number[]} trueTokenIndices - De werkelijke token-IDs per positie.
+ * @returns {number[][]|null} De gradientmatrix [sequentie-lengte x vocabulairegrootte],
+ *          of null als de dimensies niet matchen.
+ */
+export function crossEntropyGradient(probabilities, trueTokenIndices) {
+    if (!Array.isArray(probabilities) || probabilities.length === 0) {
+        console.error("Fout: probabilities is leeg of geen array.");
+        return null;
+    }
+    if (probabilities.length !== trueTokenIndices.length) {
+        console.error("Fout: Dimensies van waarschijnlijkheden en ware indices matchen niet.");
+        return null;
+    }
+
+    const vocabSize = probabilities[0].length;
+    const gradient = [];
+
+    for (let i = 0; i < probabilities.length; i++) {
+        const targetIdx = trueTokenIndices[i];
+        const row = new Array(vocabSize);
+
+        // Bescherming: een ongeldige index (bijv. -1 voor onbekend token)
+        // levert automatisch een onehot-vector van nullen op (geen match).
+        if (!Number.isInteger(targetIdx) || targetIdx < 0 || targetIdx >= vocabSize) {
+            console.warn(`Waarschuwing: ware index ${targetIdx} op positie ${i} is buiten het bereik — onehot is all-nullen.`);
+        }
+
+        for (let j = 0; j < vocabSize; j++) {
+            // onehot(target): 1 op de positie van het ware token, 0 elders.
+            const onehot = (j === targetIdx) ? 1 : 0;
+            row[j] = probabilities[i][j] - onehot;
+        }
+        gradient.push(row);
+    }
+
+    return gradient;
+}

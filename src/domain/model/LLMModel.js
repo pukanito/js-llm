@@ -8,9 +8,10 @@
  * stapel self-attention-lagen + feed-forward netwerken, maar de basisprincipes
  * zijn identisch: in → matrixvermenigvuldiging → softmax.
  *
- * IMPORTANT: de gewichten zijn in deze POC *willekeurig* — het model leert nog
- * niet (geen backpropagation). De forward pass toont alleen WAT er zou gebeuren
- * met een (hypothetisch) getraind model.
+ * IMPORTANT: bij een PURE forward-pass-run (zoals `runPipeline`) zijn de
+ * gewichten willekeurig. Het model ZELF leert echter wél: koppel
+ * `Backpropagation.computeGradients` + `optimizer/SGD` aan deze gewichten
+ * (zie `application/TrainingLoop.js`) en de loss daalt over de epochs.
  */
 
 // Gebruikt de domein-math-module voor lineaire algebra
@@ -22,8 +23,10 @@ export class LLMModel {
     /**
      * @param {number} dModel - Dimensie van de input-vectoren (embeddings + PE).
      * @param {number} vocabSize - Grootte van het vocabulaire (aantal output-klassen).
+     * @param {function(): number} [rng=Math.random] - Generator voor willekeurige
+     *        initialisatie. Geef `createRng(seed)` voor reproduceerbare runs.
      */
-    constructor(dModel, vocabSize) {
+    constructor(dModel, vocabSize, rng = Math.random) {
         if (!Number.isInteger(dModel) || dModel <= 0) {
             throw new RangeError(`dModel moet een positief geheel getal zijn, kreeg: ${dModel}`);
         }
@@ -40,11 +43,11 @@ export class LLMModel {
 
         // Gewichten (W) initialiseren met kleine willekeurige waarden
         this.weights = Array(weightDim).fill(0).map(() =>
-            Array(outputDim).fill(0).map(() => (Math.random() * 0.2) - 0.1)
+            Array(outputDim).fill(0).map(() => (rng() * 0.2) - 0.1)
         );
 
         // Bias B initialiseren
-        this.bias = Array(outputDim).fill(0).map(() => (Math.random() * 0.2) - 0.1);
+        this.bias = Array(outputDim).fill(0).map(() => (rng() * 0.2) - 0.1);
     }
 
     /**

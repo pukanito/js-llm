@@ -1,8 +1,8 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert';
-import { matrixMultiply, addVectors } from '../../src/domain/math/Matrix.js';
+import { matrixMultiply, addVectors, matrixTranspose } from '../../src/domain/math/Matrix.js';
 import { softmax } from '../../src/domain/math/Softmax.js';
-import { crossEntropyLoss } from '../../src/domain/model/Loss.js';
+import { crossEntropyLoss, crossEntropyGradient } from '../../src/domain/model/Loss.js';
 
 describe('Matrix (domain/math)', () => {
 
@@ -19,6 +19,21 @@ describe('Matrix (domain/math)', () => {
         const v2 = [1, 2]; // Too short
         const result = addVectors(v1, v2);
         assert.strictEqual(result, null, 'Should return null on dimension mismatch');
+    });
+
+    test('matrixTranspose swaps rows and columns', () => {
+        const A = [[1, 2, 3], [4, 5, 6]];
+        // Expected: 2x3 -> 3x2
+        assert.deepStrictEqual(matrixTranspose(A), [[1, 4], [2, 5], [3, 6]]);
+    });
+
+    test('matrixTranspose of a transpose is the original', () => {
+        const A = [[1, 2], [3, 4], [5, 6]];
+        assert.deepStrictEqual(matrixTranspose(matrixTranspose(A)), A);
+    });
+
+    test('matrixTranspose returns null for empty input', () => {
+        assert.strictEqual(matrixTranspose([]), null);
     });
 });
 
@@ -52,5 +67,35 @@ describe('Loss / CrossEntropy (domain/model)', () => {
         const lossWrong = crossEntropyLoss(probs, trueIdxWrong);
 
         assert.ok(lossCorrect < lossWrong, `Correct loss (${lossCorrect}) should be lower than wrong loss (${lossWrong})`);
+    });
+
+    test('crossEntropyGradient equals probabilities minus one-hot', () => {
+        // Hand-berekend voorbeeld: 2 posities, 3 klassen.
+        const probs = [
+            [0.2, 0.7, 0.1], // target = 1 -> gradient [0.2, -0.3, 0.1]
+            [0.5, 0.3, 0.2]  // target = 2 -> gradient [0.5, 0.3, -0.8]
+        ];
+        const targets = [1, 2];
+
+        const gradient = crossEntropyGradient(probs, targets);
+
+        // Regel: dLogits[i][j] = p[i][j] - onehot(j, target_i)
+        assert.ok(Math.abs(gradient[0][0] - 0.2) < 1e-12);
+        assert.ok(Math.abs(gradient[0][1] - (0.7 - 1)) < 1e-12);
+        assert.ok(Math.abs(gradient[0][2] - 0.1) < 1e-12);
+        assert.ok(Math.abs(gradient[1][0] - 0.5) < 1e-12);
+        assert.ok(Math.abs(gradient[1][1] - 0.3) < 1e-12);
+        assert.ok(Math.abs(gradient[1][2] - (0.2 - 1)) < 1e-12);
+
+        // Elke rij telt op tot 0 (softmax-gradienten sommeren tot nul).
+        for (const row of gradient) {
+            const sum = row.reduce((a, b) => a + b, 0);
+            assert.ok(Math.abs(sum) < 1e-12, `Row should sum to 0, got ${sum}`);
+        }
+    });
+
+    test('crossEntropyGradient returns null on dimension mismatch', () => {
+        const probs = [[0.5, 0.5]];
+        assert.strictEqual(crossEntropyGradient(probs, [0, 1]), null);
     });
 });

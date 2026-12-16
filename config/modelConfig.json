@@ -2,5 +2,8 @@
   "dModel": 64,
   "maxVocabSize": 1200,
   "maxSequenceLength": 100,
-  "bpeMinimalMaxCount": 2
+  "bpeMinimalMaxCount": 2,
+  "epochs": 200,
+  "learningRate": 0.5,
+  "seed": 42
 }

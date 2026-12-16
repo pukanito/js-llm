@@ -13,13 +13,13 @@ Het kleinste stukje tekst waar een taalmodel mee werkt. Een token kan een letter
 of woorden, maar tokens.
 
 **Tokenisatie**
-Het proces van tekst opsplitsen in tokens. `Tokenizer.js` doet dit.
+Het proces van tekst opsplitsen in tokens. `BpeTokenizer.js` doet dit.
 
 **BPE (Byte Pair Encoding)**
 Een veelgebruikte techniek om een *vocabulaire* (tokenlijst) te leren van een corpus.
 Het principe: zoek het tokenpaar dat het vaakst naast elkaar voorkomt (bijv. `th`),
 voeg ze samen tot één nieuw token (`the`), en herhaal dit. Zo leert het model automatisch
-welke lettercombinaties belangrijk zijn. Zie `Tokenizer.js`.
+welke lettercombinaties belangrijk zijn. Zie `BpeTokenizer.js`.
 
 **Vocabulaire**
 De volledige lijst van tokens die het model kent (bijv. `['a', 'b', 'the', ...]`).
@@ -27,7 +27,7 @@ Elk token heeft een **index** (positie in deze lijst), bijvoorbeeld `"bal" → i
 
 **Corpus**
 De verzamelde tekst waarvan de tokenizer leert. In dit project: het korte Nederlandstalige
-verhaal "De Cyclus van Aethel" (`index.js`).
+verhaal "De Cyclus van Aethel" (`data/corpus.json`).
 
 ---
 
@@ -37,7 +37,7 @@ verhaal "De Cyclus van Aethel" (`index.js`).
 Een vector (een rij getallen) die een token vertegenwoordigt. Bijv. `"bal"` →
 `[0.02, -0.11, 0.5, ...]` met 64 getallen. Twee woorden die qua betekenis dichtbij
 liggen, krijgen embeddings die niet random van elkaar liggen (dat leert het model tijdens
-het trainen). Zie `EmbeddingManager.js`.
+het trainen). Zie `Embedding.js`.
 
 **d_model**
 De lengte van elke embedding-vector (in dit project: 64). Het is de "dimensie" waarin
@@ -59,16 +59,16 @@ Nog geen waarschijnlijkheid (kan buiten 0..1 liggen, kan negatief zijn).
 
 **Softmax**
 Een formule die een willekeurige lijst getallen omzet in een **waarschijnlijkheidsverdeling**:
-alles wordt positief en de total is precies 1.0. Softmax zegt dus: "hoe waarschijnlijk is
-elk token als volgende?". Zie `MathUtils.js`.
+alles wordt positief en het totaal is precies 1.0. Softmax zegt dus: "hoe waarschijnlijk is
+elk token als volgende?". Zie `Softmax.js`.
 
 **Forward pass**
 De berekening die het model één keer doet om van input naar voorspelling te komen:
 `input → embeddings → + positie-encoding → matrixvermenigvuldiging → softmax`.
-Zie `Model.js`.
+Zie `LLMModel.js`.
 
 **Gewichten (W) en bias (B)**
-De " leerbare" getallen van het model. Het model leert deze aan te passen zodat de
+De "leerbare" getallen van het model. Het model leert deze aan te passen zodat de
 voorspellingen beter worden. Initieel zijn ze random; tijdens training worden ze
 bijgewerkt (zie hieronder).
 
@@ -78,21 +78,34 @@ bijgewerkt (zie hieronder).
 
 **Training / Learning**
 Het proces waarbij het model zijn gewichten aanpast op basis van voorbeelden, zodat
-de voorspellingen dichter bij de werkelijkheid komen.
+de voorspellingen dichter bij de werkelijkheid komen. In dit project: `npm run train`
+(de leer-lus in `TrainingLoop.js`).
+
+**Gradiënt (∇)**
+Een vector die per parameter zegt: "als ik deze parameter een klein beetje
+*vergroter* maak, hoeveel dan de fout stijgt?" De gradiënt wijst dus altijd in de
+richting van de *snelste fout-vergroting*; bewegen in de tegengestelde richting
+is precies wat leren is.
 
 **Backpropagation**
-Het algoritme dat *berekent* hoe elke gewicht aangepast moet worden om de fout te
+Het algoritme dat *berekent* hoe elke parameter aangepast moet worden om de fout te
 verkleinen (via de kettingregel uit de calculus). Zonder backpropagation kan een
-neuraal netwerk niet leren.
+neuraal netwerk niet leren. In dit project (`Backpropagation.js`) levert één
+backpropagation-stap drie gradiënten op: dW en db voor het outputlaag-gewicht, en
+dX — de "foutstroom" die via X = embedding + PE helemaal terugvloeit naar de
+embeddings, zodat ook de *betekenis-representatie* per token leert.
 
 **SGD (Stochastic Gradient Descent)**
-Het update-algoritme: "beweeg elk gewicht een klein beetje in de richting die de
-fout verkleint". De stapgrootte heet de **learning rate**.
+Het update-algoritme: "beweeg elke parameter een klein beetje in de richting die de
+fout verkleint": θ ← θ − lr · ∇θ (zie `optimizer/SGD.js`). De stapgrootte heet de
+**learning rate** (in `config/modelConfig.json`: 0.5 — te hoog = instabiel, te
+laag = traag). Dit project gebruikt *full-batch* SGD: per epoch tellen de
+gradiënten van alle corpussegmenten op en wordt één keer een stap gezet.
 
 **Loss (Cross-Entropy Loss)**
 Een maat voor hoe fout het model is. Dicht bij 0 = goed voorspeld; hoog = slecht.
 Cross-entropy bestraft het model extra hard als het het juiste token met heel
-kleine waarschijnlijkheid voorspelde. Zie `MathUtils.js`.
+kleine waarschijnlijkheid voorspelde. Zie `Loss.js`.
 
 **Epoch**
 Een volledige doorloop van de complete trainingsdata (het corpus). Meerdere epochs
@@ -104,7 +117,7 @@ doet het model totdat de loss niet meer daalt.
 
 **Next-token prediction**
 De kerntaak van een taalmodel: "gegeven de eerste N tokens, wat is de meest
-waarschijnlijke volgende token?". Het model leert dit.doen door oneindig vaak te
+waarschijnlijke volgende token?". Het model leert dit door oneindig vaak te
 herhalen: voorspel, vergelijk met het echte woord, pas gewichten aan.
 
 **Temperature**

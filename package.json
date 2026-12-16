@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "start": "node src/main.js",
+    "train": "node src/train.js",
     "test": "node --test tests/"
   },
   "keywords": ["llm", "transformer", "education", "bpe", "javascript", "poc"],

@@ -24,3 +24,72 @@ export function printResult(result) {
     console.log(`Cross-Entropy Loss: ${result.loss.toFixed(4)} (Laag is beter)`);
     console.log("=======================================");
 }
+
+/**
+ * Tekent de loss-curve als een ASCII-grafiek: één kolom per epoch-groep,
+ * hoogte evenredig met de loss (links = begin, rechts = eind). Een dalende
+ * berg = het model leert. Dit is het visuele "aha-moment" van backpropagation.
+ *
+ * @param {number[]} history - De loss-waarden per epoch.
+ * @param {number} [width=60] - Maximale breedte in kolommen.
+ * @param {number} [height=10] - Hoogte van de grafiek in regels.
+ */
+function printLossCurve(history, width = 60, height = 10) {
+    // Downsampling: groep epochs samen tot hoogstens `width` kolommen
+    // (gemiddelde per groep, zodat de curve leesbaar blijft bij veel epochs).
+    const bucket = Math.max(1, Math.ceil(history.length / width));
+    const samples = [];
+    for (let i = 0; i < history.length; i += bucket) {
+        let sum = 0;
+        let count = 0;
+        for (let j = i; j < Math.min(i + bucket, history.length); j++) {
+            sum += history[j];
+            count++;
+        }
+        samples.push(sum / count);
+    }
+
+    const maxLoss = Math.max(...samples);
+    const minLoss = Math.min(...samples);
+    const range = maxLoss - minLoss || 1; // Veilig: geen deling door 0 bij vlakke curve
+
+    // Per kolom: hoogte 1..height, genormaliseerd tussen min en max loss.
+    const bars = samples.map(value =>
+        Math.round(((value - minLoss) / range) * (height - 1)) + 1
+    );
+
+    console.log(`\nLoss-curve (${history.length} epochs, hoog = slecht, laag = goed):`);
+    for (let row = height; row >= 1; row--) {
+        const line = bars.map(barHeight => (barHeight >= row ? '█' : ' ')).join('');
+        console.log(`   ${line}`);
+    }
+    console.log(`   epoch 1 ${'─'.repeat(Math.max(0, samples.length - 12))} epoch ${history.length}`);
+    console.log(`   max: ${maxLoss.toFixed(4)}   min: ${minLoss.toFixed(4)}`);
+}
+
+/**
+ * Drukt het TRAININGS-resultaat netjes af: initieel/eind/test-loss en de
+ * loss-curve als ASCII-grafiek.
+ *
+ * @param {{ initialLoss: number, finalLoss: number, testLoss: number,
+ *           lossHistory: number[], tokenSequence: string[] }} result -
+ *          Resultaat van `trainModel` (TrainingLoop.js).
+ */
+export function printTrainingResult(result) {
+    console.log("\n=======================================");
+    console.log("🎓 TRAIN RESULTATEN");
+    console.log("=======================================");
+    console.log(`Initiële loss:   ${result.initialLoss.toFixed(4)} (vóór training)`);
+    console.log(`Finale loss:     ${result.finalLoss.toFixed(4)} (na training)`);
+    if (Number.isFinite(result.testLoss)) {
+        console.log(`Testtekst loss:  ${result.testLoss.toFixed(4)} (ongeziene tekst)`);
+    } else {
+        console.log("Testtekst loss:  n.v.t. (geen bekende tokens in de testtekst)");
+    }
+    console.log(`Testtekst tokens (${result.tokenSequence.length}):`, result.tokenSequence.join(" | "));
+
+    if (Array.isArray(result.lossHistory) && result.lossHistory.length > 0) {
+        printLossCurve(result.lossHistory);
+    }
+    console.log("=======================================");
+}

@@ -27,12 +27,15 @@ import { crossEntropyLoss } from '../domain/model/Loss.js';
 /**
  * Bouwt de input-tensor X op: per token de embedding + de positie-encoding.
  *
+ * Wordt gebruikt door ZOWEL de demo-pipeline (runPipeline) als de training
+ * loop (TrainingLoop.js) — vandaar dat deze functie hier gedeeld is.
+ *
  * @param {string[]} tokenSequence - De tokenreeks uit de tokenizer.
  * @param {Map<string, number[]>} embeddingMatrix - Token → embedding-vector.
  * @param {number[][]} positionalEncodingMatrix - PE-matrix [maxLen x dModel].
  * @returns {number[][]|null} Input-matrix [sequentie-lengte x dModel], of null bij fout.
  */
-function generateInputTensor(tokenSequence, embeddingMatrix, positionalEncodingMatrix) {
+export function generateInputTensor(tokenSequence, embeddingMatrix, positionalEncodingMatrix) {
     if (tokenSequence.length > positionalEncodingMatrix.length) {
         console.error("Fout: Sequentie is langer dan MaxSeqLen.");
         return null;

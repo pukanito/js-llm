@@ -17,9 +17,11 @@
  *
  * @param {string[]} vocabulary - De lijst van tokens (uit de getrainde tokenizer).
  * @param {number} dModel - De lengte van elke embedding-vector (moet even zijn voor PE).
+ * @param {function(): number} [rng=Math.random] - Generator voor willekeurige
+ *        initialisatie. Geef `createRng(seed)` voor reproduceerbare runs.
  * @returns {Map<string, number[]>} Map van token → embedding-vector.
  */
-export function initializeEmbeddingMatrix(vocabulary, dModel) {
+export function initializeEmbeddingMatrix(vocabulary, dModel, rng = Math.random) {
     if (!Array.isArray(vocabulary) || vocabulary.length === 0) {
         throw new RangeError("Vocabulaire mag niet leeg zijn.");
     }
@@ -30,8 +32,9 @@ export function initializeEmbeddingMatrix(vocabulary, dModel) {
     const embeddingMap = new Map();
     for (const token of vocabulary) {
         // Initialiseer met kleine, willekeurige waarden (-0.1 tot 0.1).
-        // In een getraind model zouden dit de *geleerde* gewichten zijn.
-        const vector = Array.from({ length: dModel }, () => (Math.random() * 0.2) - 0.1);
+        // Tijdens training (TrainingLoop.js) worden deze vectoren aangepast:
+        // het model LEERT ze via backpropagation + SGD.
+        const vector = Array.from({ length: dModel }, () => (rng() * 0.2) - 0.1);
         embeddingMap.set(token, vector);
     }
     return embeddingMap;

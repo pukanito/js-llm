@@ -58,3 +58,34 @@ export function addVectors(v1, v2) {
     }
     return v1.map((val, index) => val + v2[index]);
 }
+
+/**
+ * Keert een matrix om (transponeert): rijen en kolommen wisselen.
+ * Een matrix [m x n] wordt een matrix [n x m], waarbij
+ * transpose(A)[j][i] === A[i][j].
+ *
+ * WAAROM NODIG VOOR BACKPROPAGATION? De gradiënt van de gewichten
+ * dW = X^T @ dLogits vereist de getransponeerde inputmatrix. Zonder deze
+ * functie zou backpropagation niet kunnen rekenen.
+ *
+ * @param {Array<Array<number>>} A - De matrix [m x n] om te transponeren.
+ * @returns {Array<Array<number>> | null} De getransponeerde matrix [n x m],
+ *          of null als de matrix leeg is.
+ */
+export function matrixTranspose(A) {
+    if (!Array.isArray(A) || A.length === 0) {
+        console.error("Fout: matrixTranspose kreeg een lege of ongeldige matrix.");
+        return null;
+    }
+    const m = A.length;
+    const n = A[0] ? A[0].length : 0;
+
+    // Nieuwe matrix [n x m]; vul transpose[j][i] met A[i][j].
+    const T = Array(n).fill(0).map(() => Array(m).fill(0));
+    for (let i = 0; i < m; i++) {
+        for (let j = 0; j < n; j++) {
+            T[j][i] = A[i][j];
+        }
+    }
+    return T;
+}
