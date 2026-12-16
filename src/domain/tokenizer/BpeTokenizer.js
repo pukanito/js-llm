@@ -113,29 +113,52 @@ class BPETokenizer {
 
   /**
    * Geeft de vocabulaire-index van een token, of -1 als het onbekend is.
-   * Dit is de veilige API — via het `Vocabulary`-domeinobject.
+   *
+   * VEILIGHEID: -1 is het legitieme antwoord voor een ONBEKEND token in een
+   * getraind vocabulaire. Maar als de tokenizer NOG NIET getraind is, gooit
+   * deze methode een Error: "niet gevonden" is dan verwarrend, want het
+   * vocabulaire bestaat simpelweg nog niet. Roep eerst `train()` aan.
+   *
    * @param {string} token - Het token waar de voor naar gezocht wordt.
-   * @returns {number} De positie in het vocabulaire, of -1.
+   * @returns {number} De positie in het vocabulaire, of -1 als het onbekend is.
+   * @throws {Error} Als de tokenizer nog niet getraind is.
    */
   getTokenIndex(token) {
-    return this.vocabulary ? this.vocabulary.indexOf(token) : -1;
+    return this.getVocabulary().indexOf(token);
   }
 
   /**
    * Controleer of een token in het (geleerde) vocabulaire zit.
+   *
+   * Zelfde veiligheid als `getTokenIndex()`: false betekent "onbekend token
+   * in een getraind vocabulaire"; bij een niet-getrainde tokenizer wordt een
+   * Error gegooid (zie `getVocabulary()`).
+   *
    * @param {string} token - Het te controleren token.
    * @returns {boolean} true als het token bekend is.
+   * @throws {Error} Als de tokenizer nog niet getraind is.
    */
   hasToken(token) {
-    return this.vocabulary ? this.vocabulary.has(token) : false;
+    return this.getVocabulary().has(token);
   }
 
   /**
    * Geeft het (geleerde) vocabulaire als domeinobject terug.
-   * @returns {Vocabulary} Het vocabulary, of null als er nog niet getraind is.
+   *
+   * NA `train()` bestaat het vocabulaire altijd. Is de tokenizer (nog) niet
+   * getraind, dan gooit deze methode een Error: een niet-getrainde tokenizer
+   * gebruiken is een programmeerfout (roep eerst `train()` aan), en
+   * faalt-fast met een duidelijke boodschap is beter dan stilzwijgend
+   * `null` teruggeven.
+   *
+   * @returns {Vocabulary} Het geleerde vocabulaire.
+   * @throws {Error} Als de tokenizer nog niet getraind is.
    */
   getVocabulary() {
-    return this.vocabulary || null;
+    if (!this.vocabulary) {
+      throw new Error("Tokenizer is nog niet getraind: roep eerst train() aan.");
+    }
+    return this.vocabulary;
   }
 
   /**

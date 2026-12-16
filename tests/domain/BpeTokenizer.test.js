@@ -56,6 +56,30 @@ describe('BpeTokenizer (domain/tokenizer)', () => {
         assert.ok(vocab.size > 0);
     });
 
+    test('getVocabulary throws when tokenizer is not trained yet', () => {
+        const tokenizer = new BPETokenizer("abc", 10);
+        assert.throws(
+            () => tokenizer.getVocabulary(),
+            /nog niet getraind/
+        );
+    });
+
+    test('getTokenIndex throws when tokenizer is not trained yet', () => {
+        const tokenizer = new BPETokenizer("abc", 10);
+        assert.throws(
+            () => tokenizer.getTokenIndex('a'),
+            /nog niet getraind/
+        );
+    });
+
+    test('hasToken throws when tokenizer is not trained yet', () => {
+        const tokenizer = new BPETokenizer("abc", 10);
+        assert.throws(
+            () => tokenizer.hasToken('a'),
+            /nog niet getraind/
+        );
+    });
+
     test('countPairs counts adjacent tokens correctly', () => {
         const tokenizer = new BPETokenizer('abc', 10);
         const pairs = tokenizer.countPairs(['a', 'b', 'a']);
