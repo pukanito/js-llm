@@ -12,14 +12,22 @@
  *   [Stap 6] Scores → waarschijnlijkheden (domain/math/Softmax.js)
  *   [Stap 7] Beoordeling: hoe goed was de voorspelling? (domain/model/Loss.js)
  *
+ * TWEE MODI (via `trainedModel`):
+ *   - Zonder artifact: zoals altijd — BPE training op de corpus + willekeurige
+ *     initialisatie (structuur-demo; de loss is dan toeval).
+ *   - Met artifact (geladen door ModelRepository, opgeslagen door `npm run train`):
+ *     het vocabulaire, de embeddings, W en b komen uit het JSON-bestand. De
+ *     pipeline toont dan de werkelijke, getrainde prestatie van het model.
+ *
  * WAAROM APART? Zo blijft "de theorie" (domain) los van "de run" (application)
  * en "de output" (presentation). Je kunt de pipeline draaien zonder de output
  * aan te passen, en de domein-code testen zonder een run te starten.
  */
 
-import { BPETokenizer } from '../domain/tokenizer/BpeTokenizer.js';
+import { BPETokenizer, greedyLongestMatch } from '../domain/tokenizer/BpeTokenizer.js';
+import { Vocabulary } from '../domain/tokenizer/Vocabulary.js';
 import { createPositionalEncoding } from '../domain/model/PositionalEncoder.js';
-import { initializeEmbeddingMatrix } from '../domain/model/Embedding.js';
+import { initializeEmbeddingMatrix, createEmbeddingsFromRecord } from '../domain/model/Embedding.js';
 import { generateInputTensor } from '../domain/model/InputTensor.js';
 import { LLMModel } from '../domain/model/LLMModel.js';
 import { crossEntropyLoss } from '../domain/model/Loss.js';
@@ -28,28 +36,54 @@ import { crossEntropyLoss } from '../domain/model/Loss.js';
  * Voert de volledige mini-LLM-pipeline uit op de gegeven corpus en testtekst.
  *
  * @param {Object} options
- * @param {string} options.corpus - De trainingscorpus (tekst).
+ * @param {string} options.corpus - De trainingscorpus (tekst). Alleen nodig in
+ *        de fallback-modus (geen `trainedModel`); in de getrainde-modus wordt
+ *        het vocabulaire uit het artifact gebruikt.
  * @param {string} options.testText - De tekst die getokeniseerd en beoordeeld wordt.
  * @param {number} options.dModel - Dimensie van de embeddings (even getal).
  * @param {number} options.maxSequenceLength - Maximale sequentie-lengte.
  * @param {number} options.maxVocabSize - Maximum vocabulairegrootte (BPE).
  * @param {number} options.bpeMinimalMaxCount - Minimale paar-frequentie om door te mergen.
+ * @param {Object|null} [options.trainedModel=null] - Optioneel: een door
+ *        `ModelRepository.loadTrainedModel` geladen artifact
+ *        ({dModel, vocabulary, embeddings, weights, bias}). Bij opgave gebruikt
+ *        de pipeline dat in plaats van BPE-training + willekeurige initialisatie.
  * @returns {{ loss: number|NaN, tokenSequence: string[] }} Resultaat voor de caller.
  */
-export function runPipeline({ corpus, testText, dModel = 64, maxSequenceLength = 100, maxVocabSize = 1200, bpeMinimalMaxCount = 2 }) {
+export function runPipeline({ corpus, testText, dModel = 64, maxSequenceLength = 100, maxVocabSize = 1200, bpeMinimalMaxCount = 2, trainedModel = null }) {
     console.log("=======================================");
     console.log("🚀 START POC PIPELINE");
     console.log("=======================================");
+    if (trainedModel) {
+        console.log("   → MODUS: GETRAINDEMODEL (artifact geladen uit JSON)");
+    } else {
+        console.log("   → MODUS: willekeurige initialisatie (alleen structuur-demo)");
+    }
 
-    // 1. Tokenisatie (Leidt tot vocabulaire en tokenreeks)
-    const tokenizer = new BPETokenizer(corpus, maxVocabSize);
-    tokenizer.train(corpus, bpeMinimalMaxCount);
-    const tokenSequence = tokenizer.tokenizeText(tokenizer.getVocabulary().toArray(), testText);
+    // 1. Tokenisatie — met het geladen vocabulaire, of door BPE te trainen.
+    let vocabulary;
+    let tokenSequence;
+    if (trainedModel) {
+        console.log("\n--- Stap 1: Tokenisatie (geladen vocabulaire) ---");
+        vocabulary = new Vocabulary(trainedModel.vocabulary);
+        tokenSequence = greedyLongestMatch(vocabulary.toArray(), testText);
+    } else {
+        console.log("\n--- Stap 1: Tokenisatie (BPE-training op de corpus) ---");
+        const tokenizer = new BPETokenizer(corpus, maxVocabSize);
+        tokenizer.train(corpus, bpeMinimalMaxCount);
+        vocabulary = tokenizer.getVocabulary();
+        tokenSequence = tokenizer.tokenizeText(vocabulary.toArray(), testText);
+    }
 
     // 2. Initialisatie van Embeddings en PE Matrix
-    const vocabulary = tokenizer.getVocabulary().toArray();
     console.log("\n--- Initialisatie ---");
-    const embeddingMatrix = initializeEmbeddingMatrix(vocabulary, dModel);
+    let embeddingMatrix;
+    if (trainedModel) {
+        embeddingMatrix = createEmbeddingsFromRecord(vocabulary.toArray(), dModel, trainedModel.embeddings);
+        console.log(`   → Getrainde embeddings geladen: ${embeddingMatrix.size} tokens × ${dModel} dimensies`);
+    } else {
+        embeddingMatrix = initializeEmbeddingMatrix(vocabulary.toArray(), dModel);
+    }
     const positionalEncodingMatrix = createPositionalEncoding(maxSequenceLength, dModel);
 
     // 3. Genereren van de Input Tensor X (E + PE). Het domein gooit bij
@@ -66,9 +100,19 @@ export function runPipeline({ corpus, testText, dModel = 64, maxSequenceLength =
     console.log("✅ Succesvol! De input tensor X is gegenereerd.");
     console.log("   -> Eerste Input Vector (E+PE) (Eerste 5 dims):", inputTensorX[0].slice(0, 5));
 
-    // 4. Model Forward Pass (Simulatie)
-    const model = new LLMModel(dModel, vocabulary.length);
-    console.log("\n--- Model Forward Pass ---");
+    // 4. Model Forward Pass — met getrainde W/b indien aanwezig.
+    let model;
+    if (trainedModel) {
+        model = new LLMModel(dModel, vocabulary.size, Math.random, {
+            weights: trainedModel.weights,
+            bias: trainedModel.bias
+        });
+        console.log("\n--- Model Forward Pass ---");
+        console.log("   → Gewichten (W, b) geladen uit het opgeslagen model.");
+    } else {
+        model = new LLMModel(dModel, vocabulary.size);
+        console.log("\n--- Model Forward Pass ---");
+    }
     const { probabilities } = model.forwardPass(inputTensorX);
 
     if (!probabilities) {
@@ -79,9 +123,18 @@ export function runPipeline({ corpus, testText, dModel = 64, maxSequenceLength =
     console.log("✅ Succesvol! Forward pass voltooid.");
     console.log(`   -> Waarschijnlijkheid van Eerste Token (Softmax): ${probabilities[0].slice(0, 5)}...`);
 
-    // 5. Bereken de Loss met de ware indices en waarschijnlijkheden
-    const trueTokenIndices = tokenSequence.map(token => tokenizer.getTokenIndex(token));
-    const loss = crossEntropyLoss(probabilities, trueTokenIndices);
+    // 5. Bereken de Loss: NEXT-TOKEN prediction — op positie i voorspelt het
+    //    model het token tᵢ₊₁ (targets 1 opgeschoven). Dat is exact dezelfde
+    //    meting als de leer-lus in TrainingLoop.js gebruikt, zodat "npm start"
+    //    en "npm run train" over dezelfde schaal praten. De laatste positie
+    //    heeft geen volgend token en telt dus niet mee.
+    if (tokenSequence.length < 2) {
+        console.error("❌ Fout: testtekst levert minder dan 2 tokens op — geen (input, target)-paar.");
+        return { loss: NaN, tokenSequence };
+    }
+    const lossProbabilities = probabilities.slice(0, -1);
+    const trueTokenIndices = tokenSequence.slice(1).map(token => vocabulary.indexOf(token));
+    const loss = crossEntropyLoss(lossProbabilities, trueTokenIndices);
     console.log(`\n--- METING ---`);
     console.log(`✅ Cross-Entropy Loss: ${loss.toFixed(4)} (Laag is beter)`);
 

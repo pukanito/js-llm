@@ -130,3 +130,6 @@ dist
 .yarn/install-state.gz
 .pnp.*
 
+# Gegenereerde model-artifacts (door `npm run train` aangemaakt)
+models/
+

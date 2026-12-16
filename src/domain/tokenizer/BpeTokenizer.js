@@ -18,6 +18,55 @@
  */
 import { Vocabulary } from './Vocabulary.js';
 
+/**
+ * GREEDY LONGEST-MATCH TOKENISATIE — STAP 1 VAN DE PIPELINE (pure kernel).
+ *
+ * Van links naar rechts wordt steeds de *langste* token gekozen die vooraan in
+ * de resterende tekst past. Onbekende blokken (bijv. tekst buiten het corpus)
+ * komen als één token binnen.
+ *
+ * WAAROM EEN STANDALONE FUNCTIE? Het algoritme heeft géén tokenizer-state
+ * nodig — alleen een tokenlijst en tekst. Zo kan de pipeline
+ * (application/TrainingPipeline.js) tokeniseren met een *geladen* vocabulaire
+ * (uit JSON, via ModelRepository), zonder dat er een getrainde
+ * BPETokenizer-instance voor nodig is. De methode `tokenizeText()` van de
+ * class is een dunne wrapper om deze functie.
+ *
+ * @param {string[]} tokens - De tokenlijst (vocabulaire) om uit te kiezen.
+ * @param {string} text - De in te tokenen tekst.
+ * @returns {string[]} De tokensequentie, bijv. ['De', 'blauwe', 'bal', ...].
+ */
+export function greedyLongestMatch(tokens, text) {
+  let remainingText = text;
+  const tokenSequence = [];
+
+  while (remainingText.length > 0) {
+    let bestMatchToken = '';
+    let longestLength = 0;
+    for (const token of tokens) {
+      if (remainingText.startsWith(token)) {
+        const currentLength = token.length;
+        if (currentLength > longestLength) {
+          longestLength = currentLength;
+          bestMatchToken = token;
+        }
+      }
+    }
+    if (bestMatchToken.length === 0 && remainingText.length > 0) {
+      const unknownChunk = remainingText;
+      tokenSequence.push(unknownChunk);
+      remainingText = ''; // Stop na het verwerken van dit onbekende blok
+    } else if (bestMatchToken) {
+      tokenSequence.push(bestMatchToken);
+      remainingText = remainingText.substring(bestMatchToken.length);
+    } else {
+      break;
+    }
+  }
+  console.log(`   -> Token sequence: ${[...tokenSequence].map((s) => `'${s}'`).join(', ')} [${tokenSequence.length}]`);
+  return tokenSequence;
+}
+
 class BPETokenizer {
 
   constructor(corpus, maxTokenSetSize) {
@@ -28,44 +77,16 @@ class BPETokenizer {
 
   /**
    * Tokeniseert nieuwe tekst met de (na het trainen) geleerde tokenlijst.
-   *
-   * STRATEGIE: "greedy longest match" — van links naar rechts wordt steeds de
-   * *langste* token gekozen die vooraan in de resterende tekst past.
-   * Onbekende blokken (bijv. tekst buiten het corpus) komen als één token binnen.
+   * Dunne wrapper om de module-functie `greedyLongestMatch` (boven deze class),
+   * zodat óók de pipeline — met een uit JSON geladen vocabulaire — dezelfde
+   * tokenisatie kan gebruiken.
    *
    * @param {string[]} tokens - De tokenlijst (vocabulaire) om uit te kiezen.
    * @param {string} text - De in te tokenen tekst.
    * @returns {string[]} De tokensequentie, bijv. ['De', 'blauwe', 'bal', ...].
    */
   tokenizeText(tokens, text) {
-    let remainingText = text;
-    const tokenSequence = [];
-
-    while (remainingText.length > 0) {
-      let bestMatchToken = '';
-      let longestLength = 0;
-      for (const token of tokens) {
-        if (remainingText.startsWith(token)) {
-          const currentLength = token.length;
-          if (currentLength > longestLength) {
-            longestLength = currentLength;
-            bestMatchToken = token;
-          }
-        }
-      }
-      if (bestMatchToken.length === 0 && remainingText.length > 0) {
-        const unknownChunk = remainingText;
-        tokenSequence.push(unknownChunk);
-        remainingText = ''; // Stop na het verwerken van dit onbekende blok
-      } else if (bestMatchToken) {
-        tokenSequence.push(bestMatchToken);
-        remainingText = remainingText.substring(bestMatchToken.length);
-      } else {
-        break;
-      }
-    }
-    console.log(`   -> Token sequence: ${[...tokenSequence].map((s) => `'${s}'`).join(', ')} [${tokenSequence.length}]`);
-    return tokenSequence;
+    return greedyLongestMatch(tokens, text);
   }
 
   /**

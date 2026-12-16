@@ -5,7 +5,9 @@
  *   1. Lees `config/modelConfig.json` (hyperparameters, incl. epochs/lr/seed).
  *   2. Lees `data/corpus.json` (trainingsmateriaal + testtekst).
  *   3. Roep de applicatielaag aan: `trainModel(...)`.
- *   4. Geef het resultaat door aan de presentatielaag: `printTrainingResult(...)`.
+ *   4. Sla het getrainde model op als JSON-artifact (ModelRepository), zodat
+ *      `npm start` (de pipeline) het kan hergebruiken.
+ *   5. Geef het resultaat door aan de presentatielaag: `printTrainingResult(...)`.
  *
  * Start met: `npm run train` (of: node src/train.js).
  */
@@ -16,6 +18,7 @@ import { fileURLToPath } from 'node:url';
 
 import { trainModel } from './application/TrainingLoop.js';
 import { printTrainingResult } from './presentation/ReportPrinter.js';
+import { saveTrainedModel } from './infrastructure/ModelRepository.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -40,6 +43,30 @@ async function main() {
         learningRate: config.learningRate,
         seed: config.seed
     });
+
+    // Het getrainde model als JSON-artifact opslaan, zodat `npm start`
+    // (de pipeline) het kan hergebruiken i.p.v. willekeurig te initialiseren.
+    // De volgorde van de embeddings-keys is de volgorde van het vocabulaire
+    // (initializeEmbeddingMatrix voegt in vocabulaire-orde toe).
+    if (result.model && result.embeddings) {
+        const relativePath = config.modelPath ?? 'models/trainedModel.json';
+        await saveTrainedModel(resolve(__dirname, '..', relativePath), {
+            dModel: config.dModel,
+            vocabulary: [...result.embeddings.keys()],
+            embeddings: result.embeddings,
+            weights: result.model.weights,
+            bias: result.model.bias,
+            metadata: {
+                seed: config.seed,
+                epochs: config.epochs,
+                learningRate: config.learningRate,
+                initialLoss: result.initialLoss,
+                finalLoss: result.finalLoss,
+                testLoss: result.testLoss
+            }
+        });
+        console.log(`💾 Getraind model opgeslagen: ${relativePath}`);
+    }
 
     printTrainingResult(result);
 }

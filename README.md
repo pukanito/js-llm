@@ -10,10 +10,11 @@ met commentaar dat ook voor studenten zonder LLM-kennis leesbaar is.
 # Node-versie controleren (project gebruikt ES-modules)
 node --version          # >= 18 aanbevolen; zie .nvmrc
 
-# Pipeline draaien (forward pass, ongetraind model)
+# Pipeline draaien (forward pass — gebruikt het getrainde model als dat bestaat)
 npm start               # of: node src/main.js
 
-# Écht training: backpropagation + SGD over het corpus (~7 s)
+# Écht training: backpropagation + SGD over het corpus (~7 s);
+# het getrainde model wordt opgeslagen in models/trainedModel.json
 npm run train           # of: node src/train.js
 
 # Tests draaien
@@ -34,14 +35,22 @@ De pipeline doorloopt zeven stappen, die je terugvindt in de domein-laag:
 | 4 | Embedding + positie-vector optellen → input X | `domain/model/InputTensor.js` |
 | 5 | X → ruwe scores (logits) via matrixvermenigvuldiging | `domain/model/LLMModel.js` |
 | 6 | Scores → waarschijnlijkheden (softmax) | `domain/math/Softmax.js` |
-| 7 | Beoordeling: cross-entropy loss | `domain/model/Loss.js` |
+| 7 | Beoordeling: cross-entropy loss op next-token-doel | `domain/model/Loss.js` |
 
-> ℹ️ **Twee modi:** `npm start` toont de *forward pass* met willekeurige
-> gewichten (het model leert dan nog niet — het toont alleen de structuur).
-> `npm run train` voert de volledige **leer-lus** uit: backpropagation + SGD
-> over het corpus, met als doel *next-token prediction*. Je ziet de cross-entropy
-> loss dalen van ~5.12 naar ~3.61 en de embeddings én het outputlaag-gewicht
-> (W, b) end-to-end worden aangepast.
+> ℹ️ **Twee modi:** `npm run train` voert de volledige **leer-lus** uit:
+> backpropagation + SGD over het corpus, met als doel *next-token prediction*.
+> Je ziet de cross-entropy loss dalen van ~5.12 naar ~3.61 en de embeddings én
+> het outputlaag-gewicht (W, b) end-to-end worden aangepast. Het resultaat
+> wordt opgeslagen in `models/trainedModel.json` (gitignore'd).
+>
+> `npm start` toont de *forward pass*: bestaat dat bestand, dan gebruikt de
+> pipeline het **getrainde model** (vocabulaire, embeddings, W en b uit JSON).
+> Bestaat het niet, dan valt alles terug op willekeurige gewichten (structurele
+> demo — het model leert dan nog niet). De loss-meting is in beide modi
+> next-token cross-entropy — dezelfde schaal als tijdens training — dus met
+> het geladen model zie je de testtekst-loss dalen van ~5.1 (willekeurig)
+> naar ~4.8 (getraind). De ~3.6 uit de trainingsrun is de *corpus*-loss,
+> een andere (lagere) meting dan die op de testtekst.
 
 ## 🎓 Training (backpropagation + SGD)
 
@@ -74,6 +83,8 @@ neural-js/
 │   └── modelConfig.json     ← Hyperparameters (dModel, maxVocab, ...)
 ├── data/
 │   └── corpus.json          ← Trainingscorpus + testtekst
+├── models/
+│   └── trainedModel.json    ← ⚙️ Gegenereerd door `npm run train` (gitignore'd)
 ├── src/
 │   ├── main.js                  ← Dun entrypoint: laadt config/data, start run
 │   ├── train.js                 ← Dun entrypoint: laadt config/data, start training
@@ -97,8 +108,10 @@ neural-js/
 │   ├── application/             ← 🎬 DE SPELMAN: use cases
 │   │   ├── TrainingPipeline.js  ← Orkestrator van alle (forward-)stappen
 │   │   └── TrainingLoop.js      ← De leer-lus: epochs van vooruit→terug→stap
-│   └── presentation/            ← 🖥️ DE ETALAGE: output
-│       └── ReportPrinter.js     ← Console-uitvoer + ASCII loss-grafiek
+│   ├── presentation/            ← 🖥️ DE ETALAGE: output
+│   │   └── ReportPrinter.js     ← Console-uitvoer + ASCII loss-grafiek
+│   └── infrastructure/          ← 💾 PERSISTENTIE: JSON-artifacts
+│       └── ModelRepository.js   ← Opslaan/laden van het getrainde model
 └── tests/
     ├── domain/
     │   ├── BpeTokenizer.test.js
@@ -108,18 +121,22 @@ neural-js/
     │   ├── Backpropagation.test.js ← Numerieke gradient-check (centrale differenties)
     │   ├── SGD.test.js
     │   └── random.test.js
-    └── application/
-        ├── TrainingPipeline.test.js
-        └── TrainingLoop.test.js    ← E2E: loss daalt + reproduceerbaarheid
+    ├── application/
+    │   ├── TrainingPipeline.test.js
+    │   └── TrainingLoop.test.js    ← E2E: loss daalt + reproduceerbaarheid
+    └── infrastructure/
+        └── ModelRepository.test.js ← Round-trip: opslaan → laden + validatie
 ```
 
 ## 📚 Leerpad voor studenten
 
 1. **Lees `docs/GLOSSARY.md`** — kort en kruidig, alle termen uitgelegd.
-2. **Draai `npm start`** — bekijk de output stap voor stap.
+2. **Draai `npm start`** — bekijk de output stap voor stap (na `npm run train`:
+   de pipeline toont het *getrainde* model in plaats van willekeurige gewichten).
 3. **Lees `docs/LLM_Theory.md`** — de diepere theorie erbij.
 4. **Wandel de code na** — begin bij `src/domain/` (de theorie), kijk daarna
-   naar `src/application/` (het plan) en `src/presentation/` (de output).
+   naar `src/application/` (het plan), `src/infrastructure/` (de persistentie)
+   en `src/presentation/` (de output).
 5. **Draai `npm run train`** — zie de loss-daling en de ASCII loss-curve;
    verander `learningRate` of `epochs` in de config en vergelijk.
 6. **Draai `npm test`** — bekijk wat er geverifieerd wordt (o.a. de
