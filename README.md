@@ -179,46 +179,32 @@ neural-js/
    en zie wat er verandert (elke parameter in de config staat uitgelegd in
    `docs/LLM_Theory.md` onder "Hyperparameters").
 
-## 🛠 Uitbreidingspad (om het "echt" te maken)
+## 🗺️ Roadmap: gedaan & nog te doen
 
-Het project is bewust simplistisch. Dit zijn natuurlijke vervolgstappen:
+Het project is bewust simplistisch — maar de weg van "willekeurige
+gewichten" naar een klein werkend taalmodel is in duidelijke stappen
+afgelegd. Deze roadmap bundelt dat hele verhaal: wat er al is gedaan (met
+cijfers en lessen), waar we nu staan, en wat de volgende stappen zijn.
+Vaste beperking: puur JS zonder GPU — één run duurt nu ~1 uur, dus elk
+dieper model betekent langere runs.
 
-1. ~~Backpropagation + SGD~~ ✅ *gedaan:* `npm run train` (TrainingLoop.js).
-2. ~~Self-attention laag~~ ✅ *gedaan:* single-head causale attention met
-   residual (`Attention.js`); multi-head en LayerNorm blijven open.
-3. ~~Groter corpus~~ ✅ *gedaan (twee keer):* run 4: ~3× (15,4 KB, 75
-   segmenten); run 6: nogmaals ~2,3× (35,1 KB, 201 segmenten — Aethel-
-   vervolgen, zelfstandige verhalen én thematische blokken), plus een bevroren
-   testtekstensuite (`testTexts` in data/corpus.json) — inmiddels v2: de
-   oorspronkelijke 7 + 19 toegevoegde teksten = 26 (382 posities).
-4. ~~Niet-lineaire hidden laag~~ ✅ *gedaan (stap C):* pre-LN transformer-blok
-   (`TransformerBlock.js`) met LayerNorm (`LayerNorm.js`) en een niet-lineaire
-   verborgen feed-forward-laag met GELU (`FeedForward.js`, `dHidden: 128`).
-   Multi-head attention blijft open.
-5. **Next-token generatie** — laat het model na training tekst genereren
-   (greedy of met temperature-sampling). De getrainde artifacts
-   (`model` + `embeddings`) worden al door `trainModel` teruggegeven.
-6. ~~Learning-rate scheduling / mini-batches~~ ✅ *gedaan:* Adam-optimizer
-   (adaptieve stapgrootte per parameter) + mini-batches + per-epoch
-   validatie-split (zie "📉 De loss verder verlagen", stap B).
+### ✅ Gedaan — de stappen tot run 7
 
-## 📉 De loss verder verlagen
+| Stap | Wat | Run | Resultaat |
+|------|-----|-----|-----------|
+| — | Backpropagation + SGD: de eerste werkende leer-lus (`TrainingLoop.js`) | 1–2 | Model leert end-to-end; optimizer later vervangen door Adam (B) |
+| A. Data | Corpus ~5,4 KB → 15,4 KB (run 4) → 35,1 KB / 201 segmenten (run 6); bevroren testset v2: 7 + 19 = 26 teksten / 382 posities | 4, 6, 7 | Relatief beter generaliserend, maar het data-plafond is bereikt; de v2-testset is het stabiele meetinstrument |
+| B. Optimizer | Adam + mini-batches + validatie-split + early stopping | 3 | Test-loss 5,70 → 5,31 (oud corpus): meetbaar beter generaliseren |
+| C. Architectuur | Pre-LN transformer-blok: LayerNorm + niet-lineaire GELU feed-forward (`TransformerBlock.js`) | 5 | Capaciteit omhoog (corpus-loss 5,55 → 5,33), maar overwegend gebruikt voor memorisatie |
+| D. Fijnafstemming | lr 0,001 → 0,0003, patience 15 → 25, `maxVocabSize` 1200 → 2000 (BPE komt natuurlijk uit op 1401) | 7 | Validatiepiek epoch 2 → 8; finale validatie weer ónder toevalsniveau |
 
-Huidig niveau (run 7: lager lr + langer geduld + niet-afkappend vocab +
-v2-testset; seed 42): corpus-loss **6.08**, gepoold testtekst-loss **~6.39**
-(v2-suite: 26 teksten / 382 posities), beste validatie-loss **6.80** (epoch
-8). Het toevalsniveau is ln(1401) ≈ **7.24** — het run-7-vocabulaire komt
-hier natuurlijk uit (de 1200-cap van run 5/6 kapte de merges af). Run-5/6/7-
-cijfers zijn daardoor niet absoluut vergelijkbaar; alleen de *afstand tot
-elk eigen toevalsniveau* zegt iets. Run 7: ~0,45 nat onder toevalsniveau op
-validatie en ~0,85 nat op de v2-testset (het run-6-artifact, dezelfde 26
-teksten: ~0,50 resp. ~0,73). Het overfitting-signaal is zwakker: beste epoch
-8 (run 6: 2) en de finale validatie-loss (7.07) blijft ónder toevalsniveau
-(run 6: 7.15, dáárboven). De hyperparameters (lr, patience, vocab-cap) waren
-dus inderdaad de bindende beperking — regulatie (dropout/weight decay) of
-een lr-schedule is de volgende stap. Gerangschikt naar *impact × moeite*:
+Elke stap in detail — met de run-tabellen en lessen — staat in het
+experimentenlog hieronder. Het enige open item uit het oude uitbreidingspad
+(next-token generatie) staat onder fase C.
 
-### A. Meer data — ✅ *gedaan:* corpus ~3× (run 4) + nogmaals 2,3× (run 6)
+### 📊 Experimentenlog — waarom elke stap deed wat hij deed
+
+#### A. Meer data — ✅ *gedaan:* corpus ~3× (run 4) + nogmaals 2,3× (run 6)
 Het model leert geen patronen die er niet staan. Het corpus (was ~5,4 KB, één
 verhaal) is nu ~15,4 KB / 75 segmenten: Aethel-vervolgen + twee zelfstandige
 verhalen met gevarieerde zinsstructuren (dialoog, vragen, korte uitlatingen).
@@ -302,7 +288,7 @@ vocabulaire 17% groter is (hoger basisniveau); *relatief* generaliseert het
 run-7-model beter. De gemengde validatie (~0,50 vs ~0,45) valt binnen de ruis
 en weegt minder zwaar dan de 5× grotere testset.
 
-### B. Optimizer — ✅ *gedaan:* Adam + mini-batches + validatie-split
+#### B. Optimizer — ✅ *gedaan:* Adam + mini-batches + validatie-split
 De training draaide oorspronkelijk **full-batch**: één gewichtsupdate *per epoch*
 (200 updates totaal) — structureel te weinig. Nu ingevoerd:
 - **Mini-batches** (`batchSize: 8`): per epoch in ~3 batches → 3× meer updates;
@@ -321,7 +307,7 @@ early stopping stopte rond epoch 33 en zette dat model terug). Vóór B:
 is nagenoeg gelijk, maar de testtekst-loss is **0.39 lager**: het model
 generaliseert meetbaar beter.
 
-### C. Architectuur — ✅ *gedaan:* pre-LN transformer-blok (niet-lineaar + LayerNorm)
+#### C. Architectuur — ✅ *gedaan:* pre-LN transformer-blok (niet-lineaar + LayerNorm)
 De head is niet langer puur lineair. Elk segment gaat nu door één
 **pre-LN transformer-blok** (`TransformerBlock.js`):
 
@@ -351,9 +337,10 @@ x → LN₁ → attention (Q/K/V) → +x (residual) = h₁
   capaciteit werd dus voornamelijk voor **memorisie** gebruikt, niet voor
   generalisatie — met het toen (kleine) corpus is de data weer de bindende
   beperking, niet de architectuur.
-- **Multi-head attention** en **weight tying** blijven open (zie hierboven).
+- **Multi-head attention** en **weight tying** blijven open (zie fase B
+  hieronder).
 
-### D. Fijnafstemming — ✅ *gedeels:* lr/patience/vocab-cap (run 7); dModel open
+#### D. Fijnafstemming — ✅ *gedeels:* lr/patience/vocab-cap (run 7); dModel open
 - ~~**lr/patience/vocab-cap**~~ ✅ *gedaan (run 7):* lr 0,001 → 0,0003,
   patience 15 → 25 en `maxVocabSize` 1200 → 2000 (BPE komt natuurlijk uit op
   1401). Resultaat: validatiepiek epoch 2 → 8, finale validatie weer ónder
@@ -365,7 +352,7 @@ x → LN₁ → attention (Q/K/V) → +x (residual) = h₁
   en zet het beste model (snapshot van het beste epoch) terug — de partner
   van de validatie-split uit B.
 
-### Aanbevolen volgorde
+#### Lessen over de volgorde
 1. ~~**B** (mini-batches)~~ ✅ *gedaan* — plus **D** (early stopping):
    code-inspanning was bescheiden; de validatie-split maakte overfitting
    zichtbaar en early stopping lost het op.
@@ -398,13 +385,92 @@ en een vocabulaire dat de max van 1200 raakte. D (run 7: lr 0,0003, patience
 dat: de validatiepiek verschuof van epoch 2 naar 8, de finale validatie bleef
 onder toevalsniveau en de relative testwinst op de v2-suite was ~0,12 nat. De
 overgebleven winst zit in **regulatie** (dropout/weight decay) of een
-lr-schedule — niet in nog meer data of vocab.
+lr-schedule — niet in nog meer data of vocab (zie fase A hieronder).
 
-> ⚠️ **Les uit het experiment:** 300 epochs (i.p.v. 200) liet de corpus-loss
-> dalen (4.83 → 4.63) maar de testtekst-loss *stijgen* (5.70 → 6.03, erger
-> dan toevalsniveau): het model memoriseerde het corpus in plaats van te generaliseren.
-> Meer epochs ≠ beter model — alleen de loss op **ongezien** tekst telt
-> (vandaar nu de validatie-split + early stopping).
+### 📍 Huidig niveau & bottleneck (run 7)
+
+Run 7 (lager lr + langer geduld + niet-afkappend vocab + v2-testset; seed 42):
+corpus-loss **6.08**, gepoold testtekst-loss **~6.39** (v2-suite: 26 teksten /
+382 posities), beste validatie-loss **6.80** (epoch 8). Het toevalsniveau is
+ln(1401) ≈ **7.24** — het run-7-vocabulaire komt hier natuurlijk uit (de
+1200-cap van run 5/6 kapte de merges af). Run-5/6/7-cijfers zijn daardoor
+niet absoluut vergelijkbaar; alleen de *afstand tot elk eigen toevalsniveau*
+zegt iets. Run 7: ~0,45 nat onder toevalsniveau op validatie en ~0,85 nat op
+de v2-testset (het run-6-artifact, dezelfde 26 teksten: ~0,50 resp. ~0,73).
+Het overfitting-signaal is zwakker: beste epoch 8 (run 6: 2) en de finale
+validatie-loss (7.07) blijft ónder toevalsniveau (run 6: 7.15, dáárboven).
+De hyperparameters (lr, patience, vocab-cap) waren dus inderdaad de bindende
+beperking — de volgende winst zit in **regulatie** (dropout/weight decay) of
+een lr-schedule, niet in nog meer data of vocab (zie fase A hieronder).
+
+### 🔜 Nog te doen
+
+Na run 7 is de bottleneck verschoven van *data* en *hyperparameters* naar
+**restoverfitting**: de validatiepiek ligt op epoch 8 en daarna klimt de
+validatie-loss weer. Drie richings hieronder, elk met moeite- en
+impact-indicatie.
+
+#### Fase A — verbetering binnen het huidige model (richt de bottleneck aan)
+
+Doel: de restoverfitting wegnemen. Alles hier is klein, te verifiëren met
+gradient-checks en meetbaar via de stabiele v2-suite (26 teksten / 382
+posities). Gerangschikt naar *impact × moeite*:
+
+| # | Stap | Wat | Moeite | Verwacht effect |
+|---|------|-----|--------|-----------------|
+| 1 | Dropout | op de FFN (eventueel attention), p≈0,1 — de klassieker uit het transformer-paper | Middel (backprop-masking) | later validatiepiek, dieper minimum |
+| 2 | AdamW / weight decay | nu gewone Adam (geen weight decay); moderne LLM's gebruiken allemaal *decoupled* weight decay | Zeer laag (1 optimizer-regel) | minder memorisatie |
+| 3 | LR-schedule | warmup (~10% van de steps) + cosine- of inverse-sqrt-decay — standaard GPT-praktijk | Laag | lost vaak méér dan een lagere vaste lr; de "piek te vroeg" wordt soepeler opgelost |
+| 4 | Gradient clipping | globale-norm-clip op 1,0 als vangnet | Zeer laag | stabiliteit |
+| 5 | Weight tying | embeddings en output-head matrix delen | Laag | minder parameters → beter generaliserend op klein corpus |
+
+*Realistische verwachting voor run 8:* ~0,1–0,3 nat winst op de v2-suite en
+een validatiecurve die niet meer afvlakt op epoch 8.
+
+#### Fase B — structureel dichter bij een echte (GPT-achtige) LLM
+
+| # | Stap | Wat | Moeite | Noten |
+|---|------|-----|--------|-------|
+| 6 | Multi-head attention | 2–4 heads i.p.v. 1 | Middel | grootste architectuur-stap richting GPT |
+| 7 | SwiGLU-FFN | gated FFN i.p.v. één GELU-laag (LLaMA/GPT-NeoX-stijl) | Laag–middel | moderne standaard |
+| 8 | RoPE | rotary positional embeddings i.p.v. sinus-PE | Middel (wiskunde) | betere lengte-extrapolatie; moderner |
+| 9 | Meerdere blokken gestapeld | 2–4 transformer-blokken i.p.v. 1 | Middel + rekenkundig duur | echte diepte; in puur JS 2–4 uur per run |
+| 10 | Langere context | `maxSequenceLength` 100 → 256+ | Laag (config) + kwadratische attention-kosten | moderate winst |
+| 11 | Byte-level BPE / nog meer corpus | tokenizer-realisme | Laag | **lage prioriteit** — data is aangetoond géén bottleneck |
+
+#### Fase C — "voelt als een LLM": decoding & demo
+
+| # | Stap | Wat | Moeite | Noten |
+|---|------|-----|--------|-------|
+| 12 | Next-token generatie | greedy → temperature → top-k/top-p-sampling met een seed-prompt | Laag–middel | grootste demo-winst; **geen hertrainen nodig** |
+| 13 | KV-cache | versnelt autoregressieve generatie | Middel | leert de "echte" inferentie-truc |
+| 14 | Perplexity-meting | exp(loss), de standaard-LLM-meting | Zeer laag | maakt lossen vergeleken met publieke modellen leesbaarder |
+| 15 | Interactieve generatie-loop | terminal-REPL die van een prompt blijft genereren | Laag | grootste "wow"-factor |
+
+### 💡 Aanbevolen volgorde
+
+1. **Run 8 = fase A** — dropout + AdamW + warmup/cosine + clipping + weight
+   tying: alles goedkoop, alles richt de bekende bottleneck, alles te
+   verifiëren met gradient-checks.
+2. **Daarna fase C** — generatie + sampling + KV-cache: het project *voelt*
+   daardoor als een LLM zonder dat er hoeft te worden getraind; handig
+   tussendoerwerk tussen de dure runs.
+3. **Daarna fase B in kleine stapjes** — multi-head → SwiGLU → (misschien)
+   2 blokken → RoPE.
+4. **Data/vocab: laten zoals het is** — aangetoond dat die geen bottleneck
+   zijn (runs 4, 6 en 7).
+
+### ⚠️ Lessen uit de experimenten
+
+- **Meer epochs ≠ beter model:** 300 epochs (i.p.v. 200) liet de corpus-loss
+  dalen (4.83 → 4.63) maar de testtekst-loss *stijgen* (5.70 → 6.03, erger
+  dan toevalsniveau): het model memoriseerde het corpus in plaats van te
+  generaliseren. Alleen de loss op **ongezien** tekst telt — vandaar nu de
+  validatie-split + early stopping.
+- **Vergelijk runs relatief, niet absoluut:** elke run heeft een eigen
+  meetlat — het toevalsniveau ln(V) verschuift met het vocabulaire (runs
+  3→7: ≈ 5,90 → ≈ 7,245). Alleen de *afstand tot elk eigen toevalsniveau*
+  zegt iets over generalisatie.
 
 ## 📄 Licentie
 
