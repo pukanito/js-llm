@@ -72,6 +72,8 @@ function printLossCurve(history, width = 60, height = 10) {
  * loss-curve als ASCII-grafiek.
  *
  * @param {{ initialLoss: number, finalLoss: number, testLoss: number,
+ *           validationLoss?: number, bestEpoch?: number,
+ *           bestValidationLoss?: number,
  *           lossHistory: number[], tokenSequence: string[] }} result -
  *          Resultaat van `trainModel` (TrainingLoop.js).
  */
@@ -81,6 +83,12 @@ export function printTrainingResult(result) {
     console.log("=======================================");
     console.log(`Initiële loss:   ${result.initialLoss.toFixed(4)} (vóór training)`);
     console.log(`Finale loss:     ${result.finalLoss.toFixed(4)} (na training)`);
+    if (Number.isFinite(result.validationLoss)) {
+        console.log(`Validatie-loss:   ${result.validationLoss.toFixed(4)} (ongezien corpusdeel — stijgt deze terwijl de finale daalt, dan is er sprake van overfitting)`);
+    }
+    if (result.bestEpoch > 0) {
+        console.log(`Beste model:      epoch ${result.bestEpoch} — validatie-loss ${result.bestValidationLoss.toFixed(4)} (teruggezet via early stopping)`);
+    }
     if (Number.isFinite(result.testLoss)) {
         console.log(`Testtekst loss:  ${result.testLoss.toFixed(4)} (ongeziene tekst)`);
     } else {

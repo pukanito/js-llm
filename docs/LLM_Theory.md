@@ -127,24 +127,56 @@ Omdat $X = E + PE$ en de PE-matrix constant is, geldt $\frac{\partial L}{\partia
 
 **Verificatie:** de analytische formules worden in `tests/domain/Backpropagation.test.js` gecheckt met *centrale differenties* — het perturberen van elke parameter $\pm \varepsilon$ en het meten van de werkelijke $\Delta L$. Als de formule fout is, matcht de numerieke benadering nooit.
 
-## ⚙️ SGD en de Leer-lus
+## ⚙️ SGD, Adam en de Leer-lus
 
 Per **epoch** doorloopt `TrainingLoop.js`:
 
 1. **Vooruit** — voor elk segment: $X \rightarrow \text{attention} \rightarrow X + O \rightarrow \text{logits} \rightarrow p \rightarrow L$.
 2. **Terug** — `computeGradients` levert $dW$, $db$, $dX_{attn}$; `computeAttentionGradients` levert $dW_q$, $dW_k$, $dW_v$ en de attention-bijdrage aan $dX$.
-3. **Accumulatie (full-batch)** — de gradiënten van álle segmenten worden opgeteld, gewogen naar hun lengte ($n_i / N$), zodat de totale gradiënt exact de gradiënt van de globale loss is.
-4. **Stap** — `SGD.js`: $\theta \leftarrow \theta - \text{lr} \cdot \nabla \theta$ voor $E$, $W$, $b$ én $W_q$, $W_k$, $W_v$.
+3. **Accumulatie (per batch)** — de gradiënten van de segmenten in één *batch* worden opgeteld, gewogen naar hun lengte ($n_i / n_{batch}$).
+4. **Stap** — `SGD.js` ($\theta \leftarrow \theta - \text{lr} \cdot \nabla \theta$) of `Adam.js` (adaptieve stapgrootte per parameter) voor $E$, $W$, $b$ én $W_q$, $W_k$, $W_v$.
 
-**Full-batch** betekent: één gradiënt-som en één update per epoch (het corpus is klein; mini-batches zijn onnodige complexiteit). **Reproduceerbaarheid** komt van de gesedeerde RNG: dezelfde `seed` in `config/modelConfig.json` geeft exact dezelfde loss-curve.
+**Batchgrootte** (`batchSize`): 0 = *full-batch* — alle segmenten tellen één keer per epoch op en er wordt één stap gezet (het oude gedrag). ≥ 1 = *mini-batches* — het trainingsdeel wordt in groepen van dat aantal segmenten verdeeld en per groep (dus per batch) wordt er een optimizer-stap gezet. Meer, kleinere stappen per epoch = sneller leren; de extra variatie helpt ook om uit slechte lokale putten te ontsnappen.
+
+**Optimizer** (`optimizer`): `sgd` is stateless (vast lr per stap). `adam` (*Adaptive Moment Estimation*, `Adam.js`) houdt per parameter een exponentieel voortschrijdend gemiddelde van de gradiënt ($m$) en van haar kwadraten ($v$) bij, en deelt de stapgrootte door $\sqrt{\hat v} + \epsilon$: instabiele, grote gradiënten worden afgeplat en consistente richtingen worden relatief versterkt. Adam heeft een interne state (de momenten) die over batches én epochs heen bewaard moet blijven — vandaar `createAdam()` buiten delus en `beginStep()` één keer per stap (bias-correctie).
+
+**Validatie** (`validationSplit`): fractie segmenten die per epoch *apart* wordt geëvalueerd (alléén vooruit, nooit backward). Daalt de corpus-loss terwijl de validatie-loss *stijgt*, dan is er sprake van overfitting: het model leert het trainingscorpus uit het hoofd in plaats van te generaliseren.
+
+**Early stopping** (`earlyStoppingPatience`): hoort bij de validatie-split — per epoch wordt de beste validatie-loss bijgehouden en een *snapshot* van alle parameters gemaakt. Na `patience` opeenvolgende epochs zonder verbetering stopt de training, en wordt het beste snapshot IN-PLACE teruggezet: het opgeslagen model is dan het model van het beste epoch, niet dat van het laatste epoch. Zo benefit je van de convergentie zonder de overfitting mee te slepen.
+
+**Reproduceerbaarheid** komt van de gesedeerde RNG: dezelfde `seed` in `config/modelConfig.json` geeft exact dezelfde loss-curve.
 
 ### Hyperparameters (config/modelConfig.json)
 
+Alle aanpasbare parameters op één plek, gegroepeerd naar hun rol. De kolom
+"Waarde" toont de huidige standaardconfig.
+
+**Model & tokenizer**
+
 | Parameter | Waarde | Rol |
 | :--- | :--- | :--- |
-| `epochs` | 200 | Aantal volledige doorlopen door de corpus. |
-| `learningRate` | 0.5 | Stapgrootte lr. Te hoog → de loss oscilleert/divergeert; te laag → leert nauwelijks. |
-| `seed` | 42 | Zade voor de RNG (initialisatie van $E$ en $W, b$). |
+| `dModel` | 64 | Embedding-dimensie; ook de breedte van de attention-gewichten ($W_q$, $W_k$, $W_v$) en de input van de output-head. Groter = meer capaciteit, maar ook meer parameters. |
+| `maxVocabSize` | 1200 | Maximale vocabulairegrootte die de BPE-tokenizer mag leren. Kleiner vocab → lager basisniveau (want ln(V) daalt), maar grovere tokens. |
+| `maxSequenceLength` | 100 | Maximaal aantal posities per trainingssegment (langere segmenten worden afgekapt); bepaalt ook de grootte van de PE-matrix. |
+| `bpeMinimalMaxCount` | 2 | Minimale parenfrequentie voordat een BPE-merge wordt uitgevoerd. Hoger = kleiner vocabulaire, grovere tokens. |
+
+**Training & optimizer**
+
+| Parameter | Waarde | Rol |
+| :--- | :--- | :--- |
+| `epochs` | 200 | Maximum aantal volledige doorlopen door de corpus (met early stopping meestal minder). |
+| `optimizer` | `adam` | `sgd` (vaste lr) of `adam` (adaptieve lr per parameter). |
+| `learningRate` | 0.001 | Stapgrootte lr. Te hoog → de loss oscilleert/divergeert; te laag → leert nauwelijks. Adam werkt doorgaans met een lagere lr dan SGD (standaard uit de Adam-paper: 0.001). |
+| `batchSize` | 8 | 0 = full-batch; ≥ 1 = aantal segmenten per optimizer-stap. |
+| `validationSplit` | 0.1 | Fractie segmenten apart gehouden voor per-epoch validatie (0 = uit). |
+| `earlyStoppingPatience` | 15 | Stop na dit aantal opeenvolgende epochs zonder validatie-verbetering; het beste model wordt teruggezet (0 = uit; vereist `validationSplit` > 0). |
+
+**Reproduceerbaarheid & pad**
+
+| Parameter | Waarde | Rol |
+| :--- | :--- | :--- |
+| `seed` | 42 | Zade voor de RNG (initialisatie van $E$, $W$, $b$ én $W_q$, $W_k$, $W_v$). |
+| `modelPath` | `models/trainedModel.json` | Waar `npm run train` het artifact opslaat en `npm start` het vandaan laadt. |
 
 ## 📜 Overzicht van de Pipeline
 
@@ -157,4 +189,4 @@ Per **epoch** doorloopt `TrainingLoop.js`:
 5. `model.forwardPass(X_attn)` $\rightarrow$ logits $\rightarrow$ waarschijnlijkheden (via softmax).
 6. Beoordeling: cross-entropy loss (next-token prediction).
 
-**`npm run train` (`src/train.js` → `TrainingLoop.js`)** — de volledige **leer-lus**: bovenstaande forward pass, gevolgd door backpropagation en SGD, herhaald over `epochs` — inclusief evaluatie op een *ongeziene* testtekst en een ASCII loss-grafiek in de output. Met de standaardconfig daalt de trainingsloss van $\approx 5.12$ naar $\approx 3.6$; het testverlies blijft lager dan de initiële loss (het model generaliseert licht, overfitteert nog niet).
+**`npm run train` (`src/train.js` → `TrainingLoop.js`)** — de volledige **leer-lus**: bovenstaande forward pass, gevolgd door backpropagation en de optimizer (SGD of Adam), herhaald over `epochs` — inclusief validatie-meting, early stopping, evaluatie op een *ongeziene* testtekst en een ASCII loss-grafiek in de output. Met de standaardconfig daalt de trainingsloss van $\approx 5.92$ naar $\approx 4.87$; via early stopping stopt de training rond epoch 33 en wordt het beste model (epoch 18, validatie-loss $\approx 5.56$) teruggezet. De testtekst-loss is $\approx 5.31$ — lager dan de initiële loss, het model generaliseert licht.

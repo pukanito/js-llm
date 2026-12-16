@@ -4,7 +4,11 @@
   "maxSequenceLength": 100,
   "bpeMinimalMaxCount": 2,
   "epochs": 200,
-  "learningRate": 0.5,
+  "optimizer": "adam",
+  "learningRate": 0.001,
+  "batchSize": 8,
+  "validationSplit": 0.1,
+  "earlyStoppingPatience": 15,
   "seed": 42,
   "modelPath": "models/trainedModel.json"
 }

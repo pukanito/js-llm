@@ -139,9 +139,17 @@ de gradiënten dWq, dWk en dWv voor de attention-laag, zodat het model leert
 **SGD (Stochastic Gradient Descent)**
 Het update-algoritme: "beweeg elke parameter een klein beetje in de richting die de
 fout verkleint": θ ← θ − lr · ∇θ (zie `optimizer/SGD.js`). De stapgrootte heet de
-**learning rate** (in `config/modelConfig.json`: 0.5 — te hoog = instabiel, te
-laag = traag). Dit project gebruikt *full-batch* SGD: per epoch tellen de
-gradiënten van alle corpussegmenten op en wordt één keer een stap gezet.
+**learning rate**. Dit project gebruikt *mini-batch* SGD: het trainingscorpus wordt
+per epoch in groepen van `batchSize` segmenten verdeeld en per groep wordt één stap
+gezet (`batchSize: 0` = full-batch: alle segmenten één keer per epoch, één stap).
+
+**Adam (Adaptive Moment Estimation)**
+Een optimizer die per parameter twee "momenten" bijhoudt: het exponentiële
+gemiddelde van de gradiënt ($m$) en van haar kwadraten ($v$). De stapgrootte wordt
+gedeeld door $\sqrt{\hat v} + \epsilon$: grote, ruisige gradiënten worden afgeplat,
+consistent kleine worden relatief versterkt — een *adaptieve* effectieve
+stapgrootte per parameter (zie `optimizer/Adam.js`). Adam is een state-mutator:
+de momenten bewaren over batches en epochs heen (`createAdam()` + `beginStep()`).
 
 **Loss (Cross-Entropy Loss)**
 Een maat voor hoe fout het model is. Dicht bij 0 = goed voorspeld; hoog = slecht.
@@ -151,6 +159,14 @@ kleine waarschijnlijkheid voorspelde. Zie `Loss.js`.
 **Epoch**
 Een volledige doorloop van de complete trainingsdata (het corpus). Meerdere epochs
 doet het model totdat de loss niet meer daalt.
+
+**Early stopping**
+Stop de training zodra de **validatie-loss** een aantal epochs (`patience`) achter
+elkaar niet meer verbetert, en zet dan het *beste* model (het model van het
+laagste validatie-punt) terug. Zo voorkom je dat het model het trainingscorpus
+uit zijn hoofd leert (overfitting) nadat het nuttige al lang is geleerd. In dit
+project: `earlyStoppingPatience` in `config/modelConfig.json`, geïmplementeerd
+met parameter-snapshots in `TrainingLoop.js`.
 
 ---
 

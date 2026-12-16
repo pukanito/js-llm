@@ -15,12 +15,14 @@
  *
  * WAAROM "STOCHASTIC"? De ideale gradient descent gebruikt de HELTE
  * gradiënt (over álle data). SGD neemt per stap een (klein) stukje data —
- * in dit POC: alle segmentsamen in één batch ("full-batch SGD"). Bij een
- * écht groot corpus zou je mini-batches gebruiken.
+ * mini-batches. In TrainingLoop.js zijn beide modi beschikbaar via de
+ * `batchSize`-parameter: 0 = full-batch (één update per epoch, dit was de
+ * oorspronkelijke modus), ≥ 1 = mini-batches (één update per batch).
  *
- * NEVENEFFECT: dit is de ENIGE module in het domein die de parameters
- * IN-PLACE aanpast. Alle andere domein-functies zijn puur (zelfde input →
- * zelfde output). Deze laag is daarmee bewust een "state-mutator".
+ * NEVENEFFECT: dit is (net als Adam.js) een module in het domein die de
+ * parameters IN-PLACE aanpast. Alle andere domein-functies zijn puur
+ * (zelfde input → zelfde output). Deze laag is daarmee bewust een
+ * "state-mutator".
  *
  * THEORIE: zie docs/LLM_Theory.md ("Backpropagation en SGD") en
  * docs/GLOSSARY.md onder "SGD" en "Learning rate".

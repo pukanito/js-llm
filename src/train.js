@@ -2,7 +2,8 @@
  * train.js - HET DUNNE ENTRYPOINT VOOR DE TRAININGSRUN.
  *
  * Spiegelbeeld van main.js (de demo-run), maar dan voor ECHT leren:
- *   1. Lees `config/modelConfig.json` (hyperparameters, incl. epochs/lr/seed).
+ *   1. Lees `config/modelConfig.json` (hyperparameters: epochs, lr, optimizer,
+ *      batchSize, validationSplit, seed).
  *   2. Lees `data/corpus.json` (trainingsmateriaal + testtekst).
  *   3. Roep de applicatielaag aan: `trainModel(...)`.
  *   4. Sla het getrainde model op als JSON-artifact (ModelRepository), zodat
@@ -40,7 +41,11 @@ async function main() {
         maxVocabSize: config.maxVocabSize,
         bpeMinimalMaxCount: config.bpeMinimalMaxCount,
         epochs: config.epochs,
+        optimizer: config.optimizer,
         learningRate: config.learningRate,
+        batchSize: config.batchSize,
+        validationSplit: config.validationSplit,
+        earlyStoppingPatience: config.earlyStoppingPatience ?? 0,
         seed: config.seed
     });
 
@@ -60,9 +65,16 @@ async function main() {
             metadata: {
                 seed: config.seed,
                 epochs: config.epochs,
+                optimizer: config.optimizer ?? 'sgd',
                 learningRate: config.learningRate,
+                batchSize: config.batchSize ?? 0,
+                validationSplit: config.validationSplit ?? 0,
+                earlyStoppingPatience: config.earlyStoppingPatience ?? 0,
                 initialLoss: result.initialLoss,
                 finalLoss: result.finalLoss,
+                validationLoss: result.validationLoss,
+                bestEpoch: result.bestEpoch,
+                bestValidationLoss: result.bestValidationLoss,
                 testLoss: result.testLoss
             }
         });

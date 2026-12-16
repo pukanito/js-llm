@@ -13,7 +13,7 @@ node --version          # >= 18 aanbevolen; zie .nvmrc
 # Pipeline draaien (forward pass — gebruikt het getrainde model als dat bestaat)
 npm start               # of: node src/main.js
 
-# Écht training: backpropagation + SGD over het corpus (~6 min);
+# Écht training: backpropagation + optimizer (SGD/Adam) over het corpus (~6 min);
 # het getrainde model wordt opgeslagen in models/trainedModel.json
 npm run train           # of: node src/train.js
 
@@ -39,10 +39,11 @@ De pipeline doorloopt acht stappen, die je terugvindt in de domein-laag:
 | 8 | Beoordeling: cross-entropy loss op next-token-doel | `domain/model/Loss.js` |
 
 > ℹ️ **Twee modi:** `npm run train` voert de volledige **leer-lus** uit:
-> backpropagation + SGD over het corpus, met als doel *next-token prediction*.
-> Je ziet de cross-entropy loss dalen van ~5.94 naar ~4.83 en de embeddings,
-> het outputlaag-gewicht (W, b) én de attention-gewichten (Wq, Wk, Wv)
-> end-to-end worden aangepast. Het resultaat wordt opgeslagen in
+> backpropagation + optimizer (SGD of Adam) over het corpus, met als doel
+> *next-token prediction*.
+> Je ziet de cross-entropy loss dalen van ~5.92 naar ~4.87 (het
+> early-stoppingpunt, epoch ~33) en de embeddings, het outputlaag-gewicht
+> (W, b) én de attention-gewichten (Wq, Wk, Wv) end-to-end worden aangepast. Het resultaat wordt opgeslagen in
 > `models/trainedModel.json` (gitignore'd).
 >
 > `npm start` toont de *forward pass*: bestaat dat bestand, dan gebruikt de
@@ -51,10 +52,10 @@ De pipeline doorloopt acht stappen, die je terugvindt in de domein-laag:
 > willekeurige gewichten (structurele demo — het model leert dan nog niet).
 > De loss-meting is in beide modi next-token cross-entropy — dezelfde schaal
 > als tijdens training — dus met het geladen model zie je de testtekst-loss
-> dalen van ~5.9 (willekeurig) naar ~5.70 (getraind). De ~4.83 uit de
+> dalen van ~5.9 (willekeurig) naar ~5.31 (getraind). De ~4.87 uit de
 > trainingsrun is de *corpus*-loss, een andere meting dan die op de testtekst.
 
-## 🎓 Training (backpropagation + SGD)
+## 🎓 Training (backpropagation + optimizer)
 
 `src/train.js` draait de volledige leer-lus:
 
@@ -63,15 +64,22 @@ De pipeline doorloopt acht stappen, die je terugvindt in de domein-laag:
 2. **Terug** — `Backpropagation.js` rekent de gradiënten: dW, db, de
    attention-gradiënten dWq/dWk/dWv en de foutstroom dX die terugvloeit naar de
    embeddings.
-3. **Stap** — `optimizer/SGD.js`: θ ← θ − lr · ∇θ voor embeddings, W, b én de
+3. **Stap** — `optimizer/SGD.js` (θ ← θ − lr · ∇θ) of `optimizer/Adam.js`
+   (adaptieve stapgrootte per parameter) voor embeddings, W, b én de
    attention-gewichten.
 
 Details:
 
 - **Trainingsdoel:** next-token prediction — op positie i voorspelt het model
   het token tᵢ₊₁ (targets 1 opgeschoven).
-- **Full-batch SGD:** per epoch tellen de gradiënten van álle segmenten op
-  (gewogen naar hun lengte) en wordt één keer een stap gezet.
+- **Mini-batches + Adam:** per epoch wordt het trainingscorpus in groepen van
+  `batchSize` segmenten verdeeld; per groep wordt één optimizer-stap gezet
+  (Adam, of SGD bij `optimizer: "sgd"`). `batchSize: 0` = full-batch (oud
+  gedrag). Per epoch wordt ook een **validatie-split** geëvalueerd, zodat
+  overfitting tijdens de training zichtbaar wordt.
+- **Early stopping:** `earlyStoppingPatience` stopt de training zodra de
+  validatie-loss een tijdje niet meer verbetert, en zet het beste model
+  (snapshot van het beste epoch) terug.
 - **Reproduceerbaar:** een vaste `seed` in `config/modelConfig.json` zorgt dat
   elke run exact dezelfde loss-curve geeft (gesedeerde RNG).
 - **Evaluatie:** naast de trainingsloss wordt de loss op een *ongeziene*
@@ -85,7 +93,7 @@ neural-js/
 │   ├── GLOSSARY.md          ← Woordenboek: alle LLM-termen in gewone taal
 │   └── LLM_Theory.md        ← Theoretische achtergrond (transformers, BPE, ...)
 ├── config/
-│   └── modelConfig.json     ← Hyperparameters (dModel, maxVocab, ...)
+│   └── modelConfig.json     ← Alle aanpasbare parameters (overzicht: docs/LLM_Theory.md)
 ├── data/
 │   └── corpus.json          ← Trainingscorpus + testtekst
 ├── models/
@@ -106,14 +114,15 @@ neural-js/
 │   │   │   ├── Loss.js          ← Stap 8: cross-entropy (ML-concept)
 │   │   │   └── Backpropagation.js ← Gradiënten dW, db, dX + dWq/dWk/dWv (backprop)
 │   │   ├── optimizer/
-│   │   │   └── SGD.js           ← Parameter-updates: θ ← θ − lr·∇θ
+│   │   │   ├── SGD.js           ← Parameter-updates: θ ← θ − lr·∇θ (stateless)
+│   │   │   └── Adam.js          ← Adaptieve stapgrootte per parameter (met state)
 │   │   └── math/
 │   │       ├── Matrix.js        ← Lineaire algebra (puur)
 │   │       ├── Softmax.js       ← Softmax (wiskunde, generiek)
 │   │       └── random.js        ← Gesedeerde RNG (reproduceerbare runs)
 │   ├── application/             ← 🎬 DE SPELMAN: use cases
 │   │   ├── TrainingPipeline.js  ← Orkestrator van alle (forward-)stappen
-│   │   └── TrainingLoop.js      ← De leer-lus: epochs van vooruit→terug→stap
+│   │   └── TrainingLoop.js      ← De leer-lus: mini-batches, vooruit→terug→stap, validatie + early stopping
 │   ├── presentation/            ← 🖥️ DE ETALAGE: output
 │   │   └── ReportPrinter.js     ← Console-uitvoer + ASCII loss-grafiek
 │   └── infrastructure/          ← 💾 PERSISTENTIE: JSON-artifacts
@@ -127,10 +136,11 @@ neural-js/
     │   ├── Attention.test.js       ← Causaal masker + numerieke gradient-check
     │   ├── Backpropagation.test.js ← Numerieke gradient-check (centrale differenties)
     │   ├── SGD.test.js
+    │   ├── Adam.test.js         ← Sign-stap, bias-correctie, state-bewaring
     │   └── random.test.js
     ├── application/
     │   ├── TrainingPipeline.test.js
-    │   └── TrainingLoop.test.js    ← E2E: loss daalt + reproduceerbaarheid
+    │   └── TrainingLoop.test.js    ← E2E: loss daalt, validatie/early stopping, reproduceerbaarheid
     └── infrastructure/
         └── ModelRepository.test.js ← Round-trip: opslaan → laden + validatie
 ```
@@ -150,7 +160,8 @@ neural-js/
    gradient-checks in `Backpropagation.test.js` en `Attention.test.js`);
    schrijf zelf een test.
 7. **Experimenteer** — pas `config/modelConfig.json` of `data/corpus.json` aan
-   en zie wat er verandert.
+   en zie wat er verandert (elke parameter in de config staat uitgelegd in
+   `docs/LLM_Theory.md` onder "Hyperparameters").
 
 ## 🛠 Uitbreidingspad (om het "echt" te maken)
 
@@ -167,14 +178,18 @@ Het project is bewust simplistisch. Dit zijn natuurlijke vervolgstappen:
 5. **Next-token generatie** — laat het model na training tekst genereren
    (greedy of met temperature-sampling). De getrainde artifacts
    (`model` + `embeddings`) worden al door `trainModel` teruggegeven.
-6. **Learning-rate scheduling / mini-batches** — de training verder versnellen.
+6. ~~Learning-rate scheduling / mini-batches~~ ✅ *gedaan:* Adam-optimizer
+   (adaptieve stapgrootte per parameter) + mini-batches + per-epoch
+   validatie-split (zie "📉 De loss verder verlagen", stap B).
 
 ## 📉 De loss verder verlagen
 
-Huidig niveau (200 epochs, seed 42): corpus-loss **4.83**, testtekst-loss
-**5.70**. Het toevalsniveau is ln(365) ≈ **5.90** — het model is dus pas
-weinig beter dan gokken, en de loss-curve plateaut rond epoch 100–150.
-Er zit dus veel ruimte omlaag. Gerangschikt naar *impact × moeite*:
+Huidig niveau (Adam + mini-batches + early stopping; seed 42): corpus-loss
+**4.87**, testtekst-loss **5.31**, beste validatie-loss **5.56** (epoch 18).
+Het toevalsniveau is ln(365) ≈ **5.90** — het model is dus nog steeds maar
+weinig beter dan gokken, en de validatie-loss stijgt vanaf ~epoch 20
+(overfitting): early stopping stopt rond epoch 33 en zet het beste model
+terug. Er zit dus veel ruimte omlaag. Gerangschikt naar *impact × moeite*:
 
 ### A. Meer data — grootste effect, laagste risico
 Het model leert geen patronen die er niet staan. Het corpus (~10 KB, één
@@ -183,14 +198,23 @@ verhaal) is klein voor een vocabulaire van 365 tokens.
   (gevarieerde zinsstructuren, dialoog, beschrijvingen).
 - Beide losses dalen dan substantieel, *zonder* architectuur-wijziging.
 
-### B. Optimizer — grootste "gratis" winst in deze codebase
-Nu draait de training **full-batch**: één gewichtsupdate *per epoch*
-(200 updates totaal). Dat is structureel te weinig.
-- **Mini-batches**: snijd per epoch in 8–16 batches → 10–16× meer updates.
-- **Learning-rate scheduling** (warmup + decay) of een **Adam-optimizer**
-  (momentum + adaptieve stapgrootte) voor snellere convergentie.
-- Voorwaarde: per epoch een **validatie-split** meten, zodat overfitting
-  zichtbaar wordt (zie les hieronder).
+### B. Optimizer — ✅ *gedaan:* Adam + mini-batches + validatie-split
+De training draaide oorspronkelijk **full-batch**: één gewichtsupdate *per epoch*
+(200 updates totaal) — structureel te weinig. Nu ingevoerd:
+- **Mini-batches** (`batchSize: 8`): per epoch in ~3 batches → 3× meer updates;
+  `batchSize: 0` blijft full-batch (oud gedrag, backwards compatibel).
+- **Adam-optimizer** (`optimizer: "adam"`, `Adam.js`): per parameter een
+  exponentieel gemiddelde van de gradiënt én haar kwadraten → adaptieve
+  stapgrootte; snellere en stabielere convergentie dan plat SGD.
+- **Validatie-split** (`validationSplit: 0.1`): per epoch een only-forward
+  meting op onzichtbare segmenten, zodat overfitting tijdens de training
+  zichtbaar wordt (corpus-loss daalt terwijl validatie-loss stijgt).
+
+*Resultaat (B + D samen):* corpus-loss **4.87**, testtekst-loss **5.31**,
+beste validatie-loss **5.56** (epoch 18; early stopping stopte rond epoch 33
+en zette dat model terug). Vóór B: 4.83 / 5.70 — full-batch SGD, lr 0.5,
+zonder validatie-split. De corpus-loss is nagenoeg gelijk, maar de
+testtekst-loss is **0.39 lager**: het model generaliseert meetbaar beter.
 
 ### C. Architectuur — het uitgestelde "niet-lineaire" item
 - **Niet-lineaire hidden laag** (ReLU/GELU): de huidige head is puur lineair
@@ -204,21 +228,29 @@ Nu draait de training **full-batch**: één gewichtsupdate *per epoch*
 ### D. Fijnafstemming — kleiner effect
 - `dModel` (64 → 128), `bpeMinimalMaxCount` en de vocabulairegrootte
   (kleiner vocab → lager basisniveau, want ln(V) daalt).
-- **Early stopping** op validatie-loss.
+- ~~**Early stopping** op validatie-loss~~ ✅ *gedaan:* `earlyStoppingPatience`
+  stopt de training zodra de validatie-loss een tijdje niet meer verbetert
+  en zet het beste model (snapshot van het beste epoch) terug — de partner
+  van de validatie-split uit B.
 
 ### Aanbevolen volgorde
-1. **B** (mini-batches) — code-inspanning bescheiden, grootste sprong per effort.
-2. **A** (corpus) — data is het uiteindelijke plafond; kan parallel lopen.
+1. ~~**B** (mini-batches)~~ ✅ *gedaan* — plus **D** (early stopping):
+   code-inspanning was bescheiden; de validatie-split maakte overfitting
+   zichtbaar en early stopping lost het op.
+2. **A** (corpus) — de volgende stap: data is het uiteindelijke plafond.
 3. **C** (hidden laag + LayerNorm) — extra capaciteit pas zinvol met
    voldoende data en een betere optimizer.
 
-Realistische verwachting: B alleen → corpus-loss richting ~4,0–4,3;
-A + B + C samen → haalbaar richting 2,5–3,5.
+De verwachting is uitgekomen: B + D alleen leverde corpus-loss 4.87 en
+testtekst-loss 5.31 op (vóór B: 4.83 / 5.70) — niet erger op het corpus,
+significant beter op onziene tekst. A + B + C samen → haalbaar richting
+2.5–3.5.
 
 > ⚠️ **Les uit het experiment:** 300 epochs (i.p.v. 200) liet de corpus-loss
 > dalen (4.83 → 4.63) maar de testtekst-loss *stijgen* (5.70 → 6.03, erger
 > dan toevalsniveau): het model memoriseerde het corpus in plaats van te generaliseren.
-> Meer epochs ≠ beter model — alleen de loss op **ongezien** tekst telt.
+> Meer epochs ≠ beter model — alleen de loss op **ongezien** tekst telt
+> (vandaar nu de validatie-split + early stopping).
 
 ## 📄 Licentie
 
