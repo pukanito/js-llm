@@ -1,0 +1,10 @@
+{
+  "name": "maak-een-naam",
+  "version": "1.0.0",
+  "description": "Zet een omschrijving neer",
+  "type": "module",
+  "scripts": {
+  },
+  "dependencies": {
+  }
+}
