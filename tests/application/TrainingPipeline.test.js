@@ -41,7 +41,7 @@ describe('TrainingPipeline (application)', () => {
         const vocabulary = ['de', 'bal', 'ligt', 'op', 'mat', ' '];
         const dModel = 4;
         const trainedModel = {
-            version: 1,
+            version: 2,
             dModel,
             vocabSize: vocabulary.length,
             vocabulary,
@@ -50,6 +50,12 @@ describe('TrainingPipeline (application)', () => {
             ),
             weights: Array.from({ length: dModel }, () => new Array(vocabulary.length).fill(0.05)),
             bias: new Array(vocabulary.length).fill(0.01),
+            // Attention-gewichten (v2-artifact): elk [dModel × dModel].
+            attentionWeights: {
+                wq: Array.from({ length: dModel }, () => new Array(dModel).fill(0.02)),
+                wk: Array.from({ length: dModel }, () => new Array(dModel).fill(-0.02)),
+                wv: Array.from({ length: dModel }, () => new Array(dModel).fill(0.01))
+            },
             metadata: {}
         };
 

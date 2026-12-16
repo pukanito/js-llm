@@ -48,7 +48,7 @@ async function main() {
     // (de pipeline) het kan hergebruiken i.p.v. willekeurig te initialiseren.
     // De volgorde van de embeddings-keys is de volgorde van het vocabulaire
     // (initializeEmbeddingMatrix voegt in vocabulaire-orde toe).
-    if (result.model && result.embeddings) {
+    if (result.model && result.embeddings && result.attentionWeights) {
         const relativePath = config.modelPath ?? 'models/trainedModel.json';
         await saveTrainedModel(resolve(__dirname, '..', relativePath), {
             dModel: config.dModel,
@@ -56,6 +56,7 @@ async function main() {
             embeddings: result.embeddings,
             weights: result.model.weights,
             bias: result.model.bias,
+            attentionWeights: result.attentionWeights,
             metadata: {
                 seed: config.seed,
                 epochs: config.epochs,

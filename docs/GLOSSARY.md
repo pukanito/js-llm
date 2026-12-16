@@ -64,13 +64,52 @@ elk token als volgende?". Zie `Softmax.js`.
 
 **Forward pass**
 De berekening die het model één keer doet om van input naar voorspelling te komen:
-`input → embeddings → + positie-encoding → matrixvermenigvuldiging → softmax`.
-Zie `LLMModel.js`.
+`input → embeddings → + positie-encoding → attention (X → Q/K/V → X + O) →
+matrixvermenigvuldiging → softmax`. Zie `LLMModel.js` en `Attention.js`.
 
 **Gewichten (W) en bias (B)**
 De "leerbare" getallen van het model. Het model leert deze aan te passen zodat de
 voorspellingen beter worden. Initieel zijn ze random; tijdens training worden ze
 bijgewerkt (zie hieronder).
+
+---
+
+## Attention
+
+**Self-attention (zelf-attentie)**
+Het mechanisme waardoor elk woord (positie) in een zin naar *andere* woorden mag
+kijken, in plaats van alleen naar zichzelf. Zo leert "bal" bijvoorbeeld dat hij op
+"gras" *ligt*: de betekenis van een token wordt context-afhankelijk. In dit
+project: `Attention.js` (één attention-hoofd, causaal gemaskeerd).
+
+**Query, Key en Value (Q/K/V)**
+De drie rollen die elke positie speelt in attention:
+- **Query** ("q"): de *vraag* van positie i — "waar zoek ik naar?".
+- **Key** ("k"): het *label* van positie j — "waar ben ik herkenbaar op?".
+- **Value** ("v"): de *inhoud* van positie j — "wat draag ik bij?".
+De attention-score tussen i en j is het inproduct Q_i · K_j (hoe goed past de
+vraag bij het label?). Die scores worden per rij door softmax gezet tot een
+kansverdeling, en de output is de gewogen som van de value-vectoren. elke
+positie produceert Q, K en V via eigen matrixvermenigvuldiging met Wq, Wk en Wv.
+
+**Causaal masker (causal mask)**
+De regel dat positie i alleen posities j ≤ i mag "zien" — dus nooit de toekomst.
+Verplicht bij next-token prediction: zonder masker zou het model het token dat
+het zelf moet voorspellen al kunnen inkijken (en gaan kopiëren in plaats van
+leren). Gemaskeerde scores worden op −Infinity gezet; softmax maakt die tot
+kans 0.
+
+**Residual connection (residuen-pad)**
+`X_attn = X + O`: de attention-output O wordt *opgeteld* bij de oorspronkelijke
+input X, zodat de eigen embedding en positie-info nooit verloren gaan. Dit maakt
+backpropagation veel stabieler (de foutstroom kan rechtstreeks doorstromen).
+In dit project expliciet zichtbaar in `TrainingLoop.js` en `TrainingPipeline.js`
+(hulpfunctie: `addMatrices` in `Matrix.js`).
+
+**Attention-gewichten (Wq, Wk, Wv)**
+De drie leerbare matrices [d_model × d_model] die X omzetten in Q, K en V.
+Ze worden mee getraind via backpropagation + SGD (`computeAttentionGradients`
+in `Backpropagation.js`) en opgeslagen in het model-artifact (versie 2).
 
 ---
 
@@ -91,9 +130,11 @@ is precies wat leren is.
 Het algoritme dat *berekent* hoe elke parameter aangepast moet worden om de fout te
 verkleinen (via de kettingregel uit de calculus). Zonder backpropagation kan een
 neuraal netwerk niet leren. In dit project (`Backpropagation.js`) levert één
-backpropagation-stap drie gradiënten op: dW en db voor het outputlaag-gewicht, en
-dX — de "foutstroom" die via X = embedding + PE helemaal terugvloeit naar de
-embeddings, zodat ook de *betekenis-representatie* per token leert.
+backpropagation-stap de gradiënten dW en db voor het outputlaag-gewicht, dX — de
+"foutstroom" die via X = embedding + PE helemaal terugvloeit naar de embeddings,
+zodat ook de *betekenis-representatie* per token leert — en (`computeAttentionGradients`)
+de gradiënten dWq, dWk en dWv voor de attention-laag, zodat het model leert
+*wie naar wie mag kijken*.
 
 **SGD (Stochastic Gradient Descent)**
 Het update-algoritme: "beweeg elke parameter een klein beetje in de richting die de

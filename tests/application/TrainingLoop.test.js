@@ -58,6 +58,14 @@ describe('TrainingLoop (application)', () => {
         assert.ok(Array.isArray(result.tokenSequence), 'Testtekst-getokens teruggegeven');
         // "de" en "bal" komen voor in het corpus → bekende targets → finite loss.
         assert.ok(Number.isFinite(result.testLoss), `Test-loss finite, kreeg ${result.testLoss}`);
+        // Attention-artifact (v2): drie vierkante matrices [dModel × dModel].
+        assert.ok(result.attentionWeights, 'Attention-gewichten teruggegeven');
+        for (const name of ['wq', 'wk', 'wv']) {
+            const matrix = result.attentionWeights[name];
+            assert.ok(Array.isArray(matrix), `${name}: matrix teruggegeven`);
+            assert.strictEqual(matrix.length, 8, `${name}: rij-lengte = dModel`);
+            assert.ok(matrix.every(row => row.length === 8), `${name}: kolom-lengte = dModel`);
+        }
     });
 
     test('dezelfde seed geeft exact dezelfde loss-curve (reproduceerbaarheid)', () => {

@@ -28,6 +28,11 @@ describe('ModelRepository (infrastructure)', () => {
             ]),
             weights: [[0.5, 0.6], [0.7, 0.8]],
             bias: [0.1, 0.2],
+            attentionWeights: {
+                wq: [[0.11, 0.12], [0.13, 0.14]],
+                wk: [[0.21, 0.22], [0.23, 0.24]],
+                wv: [[0.31, 0.32], [0.33, 0.34]]
+            },
             metadata: { seed: 42, finalLoss: 3.5 }
         };
     }
@@ -46,6 +51,7 @@ describe('ModelRepository (infrastructure)', () => {
         assert.deepStrictEqual(loaded.embeddings.bal, [0.3, 0.4]);
         assert.deepStrictEqual(loaded.weights, [[0.5, 0.6], [0.7, 0.8]]);
         assert.deepStrictEqual(loaded.bias, [0.1, 0.2]);
+        assert.deepStrictEqual(loaded.attentionWeights, sampleParts().attentionWeights);
         assert.strictEqual(loaded.metadata.seed, 42);
         assert.strictEqual(loaded.metadata.finalLoss, 3.5);
     });
@@ -56,7 +62,7 @@ describe('ModelRepository (infrastructure)', () => {
 
         const raw = await readFile(filePath, 'utf-8');
         const parsed = JSON.parse(raw);
-        assert.strictEqual(parsed.version, 1, 'Version-veld aanwezig');
+        assert.strictEqual(parsed.version, 2, 'Version-veld aanwezig (v2: met attention-gewichten)');
     });
 
     test('loadTrainedModel geeft null terug als het bestand niet bestaat', async () => {
@@ -86,6 +92,32 @@ describe('ModelRepository (infrastructure)', () => {
         await assert.rejects(
             () => loadTrainedModel(filePath),
             err => err instanceof Error && /ongeldig/.test(err.message)
+        );
+    });
+
+    test('loadTrainedModel wijst een v1-artifact (vóór attention) af met hertrain-hint', async () => {
+        const filePath = join(dir, 'oud-v1.json');
+        // Een oud artifact: versie 1 en zonder attentionWeights — exact wat
+        // `npm run train` vóór de attention-uitbreiding opsloeg.
+        const parts = sampleParts();
+        const oudArtifact = {
+            version: 1,
+            savedAt: new Date().toISOString(),
+            dModel: parts.dModel,
+            vocabSize: parts.vocabulary.length,
+            vocabulary: parts.vocabulary,
+            embeddings: Object.fromEntries(parts.embeddings),
+            weights: parts.weights,
+            bias: parts.bias,
+            metadata: parts.metadata
+        };
+        await writeFile(filePath, JSON.stringify(oudArtifact), 'utf-8');
+
+        await assert.rejects(
+            () => loadTrainedModel(filePath),
+            err => err instanceof Error &&
+                /niet meer ondersteund/.test(err.message) &&
+                /npm run train/.test(err.message)
         );
     });
 

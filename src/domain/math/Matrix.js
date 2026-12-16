@@ -60,6 +60,33 @@ export function addVectors(v1, v2) {
 }
 
 /**
+ * Telt twee matrices element-wise op (A + B).
+ *
+ * WAAROM NODIG? De RESIDUAL-CONNECTIE in de attention-laag (Attention.js):
+ * X_attn = X + O, waarbij O de attention-output is. De residual laat de
+ * oorspronkelijke input-vector ook rechtstreeks doorstromen — dat maakt het
+ * netwerk veel trainbaarder (zie GLOSSARY.md onder "Residual connection").
+ *
+ * @param {Array<Array<number>>} A - De eerste matrix [m x n].
+ * @param {Array<Array<number>>} B - De tweede matrix [m x n].
+ * @returns {Array<Array<number>> | null} De sommatrix, of null als de vormen
+ *          niet matchen.
+ */
+export function addMatrices(A, B) {
+    if (A.length !== B.length) {
+        console.error("Fout: Matrices hebben verschillende rij-lengtes.");
+        return null;
+    }
+    for (let i = 0; i < A.length; i++) {
+        if (!Array.isArray(A[i]) || !Array.isArray(B[i]) || A[i].length !== B[i].length) {
+            console.error(`Fout: rij ${i} van de matrices hebben verschillende lengtes.`);
+            return null;
+        }
+    }
+    return A.map((row, i) => row.map((value, j) => value + B[i][j]));
+}
+
+/**
  * Keert een matrix om (transponeert): rijen en kolommen wisselen.
  * Een matrix [m x n] wordt een matrix [n x m], waarbij
  * transpose(A)[j][i] === A[i][j].

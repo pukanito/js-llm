@@ -28,6 +28,12 @@
  *   Datzelfde dX stroomt verder terug naar de embeddings (X = E + PE, en PE
  *   is constant — dus de hele foutstroom gaat naar E; see TrainingLoop.js).
  *
+ * EN DE ATTENTIE-LAAG? Sinds de attention-uitbreiding (Attention.js) staat
+ * hier OOK de backward van de attention: `computeAttentionGradients` onder-
+ * aan dit bestand. Bewust in hetzelfde bestand: de volledige kettingregel
+ * van het model staat dan op één plek — handig om na te wandelen en om te
+ * testen (gradient-check).
+ *
  * WAAROM EEN APART DOMEIN-BESTAND? De gradiëntformules zijn kern-theorie uit
  * machine learning (niet generieke lineaire algebra), en ze zijn puur: same
  * input → same output, geen neveneffecten. Perfect testbaar — zie de
@@ -37,7 +43,7 @@
  * docs/GLOSSARY.md onder "Backpropagation".
  */
 
-import { matrixMultiply, matrixTranspose } from '../math/Matrix.js';
+import { matrixMultiply, matrixTranspose, addMatrices } from '../math/Matrix.js';
 import { crossEntropyGradient } from './Loss.js';
 
 /**
@@ -117,4 +123,117 @@ export function computeGradients({ inputX, probabilities, targets, weights }) {
     }
 
     return { dWeights, dBias, dXInput };
+}
+
+/**
+ * BEREKEN DE GRADIENTEN VAN DE ATTENTION-LAAG (zie Attention.js).
+ *
+ * De forward pass was:
+ *   Q = X·Wq,  K = X·Wk,  V = X·Wv                 [n × d]
+ *   S = (Q·Kᵀ)/√d  → causaal masker → attention = softmax per rij   [n × n]
+ *   O = attention · V                              [n × d]
+ *
+ * Gegeven de foutstroom dO t.o.v. de output O (die in de applicatielaag
+ * aankomt via de residual: dX_totaal = dX_head + dO), geldt de kettingregel:
+ *
+ *   dV      = attentionᵀ · dO                      [n × d]
+ *   dAttn   = dO · Vᵀ                              [n × n]
+ *   dS      = attention ⊙ (dAttn − rij-som(dAttn ⊙ attention))
+ *             ← de backward van de softmax per rij; op gemaskeerde posities
+ *               is attention 0, dus daar is dS automatisch 0
+ *   dQ      = (dS · schaal) · K        dK = (dS · schaal)ᵀ · Q
+ *   dWq     = Xᵀ · dQ           dWk = Xᵀ · dK          dWv = Xᵀ · dV
+ *   dX      = dQ·Wqᵀ + dK·Wkᵀ + dV·Wvᵀ
+ *
+ * @param {Object} args
+ * @param {number[][]} args.X - De input-matrix [n × d] (voor de attention-laag).
+ * @param {number[][]} args.attention - De attention-matrix [n × n] (exact
+ *                                   dezelfde, uit de forward pass).
+ * @param {number[][]} args.dOutput - De foutstroom t.o.v. O [n × d].
+ * @param {{wq: number[][], wk: number[][], wv: number[][]}} args.weights -
+ *        De attention-gewichten (elk [d × d]).
+ * @returns {{dWq: number[][]|null, dWk: number[][]|null, dWv: number[][]|null,
+ *            dX: number[][]|null}}
+ *          De gradiënten; bij fout alle velden null (stijl als computeGradients).
+ */
+export function computeAttentionGradients({ X, attention, dOutput, weights }) {
+    const nulls = { dWq: null, dWk: null, dWv: null, dX: null };
+
+    // -- Validatie: vormen moeten matchen met de forward pass --
+    if (!Array.isArray(X) || X.length === 0 || !Array.isArray(X[0])) {
+        console.error("Fout: computeAttentionGradients kreeg een lege of ongeldige X.");
+        return nulls;
+    }
+    const n = X.length;
+    const d = X[0].length;
+    if (!Array.isArray(attention) || attention.length !== n ||
+        !attention.every(row => Array.isArray(row) && row.length === n)) {
+        console.error("Fout: attention-matrix moet [n × n] zijn (n = X-lengte).");
+        return nulls;
+    }
+    if (!Array.isArray(dOutput) || dOutput.length !== n ||
+        !dOutput.every(row => Array.isArray(row) && row.length === d)) {
+        console.error("Fout: dOutput moet [n × d] zijn (n = X-lengte, d = X-breedte).");
+        return nulls;
+    }
+    for (const name of ['wq', 'wk', 'wv']) {
+        const matrix = weights ? weights[name] : null;
+        if (!Array.isArray(matrix) || matrix.length !== d ||
+            !matrix.every(row => Array.isArray(row) && row.length === d)) {
+            console.error(`Fout: attention-gewicht '${name}' moet [d × d] zijn.`);
+            return nulls;
+        }
+    }
+
+    // Tussenresultaten van de forward pass, opnieuw puur uit X + gewichten.
+    const Q = matrixMultiply(X, weights.wq);
+    const K = matrixMultiply(X, weights.wk);
+    const V = matrixMultiply(X, weights.wv);
+    if (!Q || !K || !V) return nulls;
+
+    const scale = 1 / Math.sqrt(d);
+
+    // 1. dV = attentionᵀ · dOutput.
+    const dV = matrixMultiply(matrixTranspose(attention), dOutput);
+    if (!dV) return nulls;
+
+    // 2. dAttn = dOutput · Vᵀ.
+    const dAttn = matrixMultiply(dOutput, matrixTranspose(V));
+    if (!dAttn) return nulls;
+
+    // 3. Softmax-backward per rij: dS[i][j] = attn[i][j] · (dAttn[i][j] − rij-som).
+    //    De rij-som staat in de formule "verpakt" in de afgeleide van de softmax.
+    const dS = Array.from({ length: n }, () => new Array(n).fill(0));
+    for (let i = 0; i < n; i++) {
+        let rowSum = 0;
+        for (let j = 0; j < n; j++) {
+            rowSum += attention[i][j] * dAttn[i][j];
+        }
+        for (let j = 0; j < n; j++) {
+            dS[i][j] = attention[i][j] * (dAttn[i][j] - rowSum);
+        }
+    }
+
+    // 4. Terug door de schaal-factor (S = Q·Kᵀ · scale): dS · scale.
+    //    Dan: dQ = dS · K en dK = dSᵀ · Q (met de schaalfactor erin).
+    const scaledDS = dS.map(row => row.map(value => value * scale));
+    const dQ = matrixMultiply(scaledDS, K);
+    const dK = matrixMultiply(matrixTranspose(scaledDS), Q);
+    if (!dQ || !dK) return nulls;
+
+    // 5. Gradiënten van de drie gewichten: inputᵀ · foutstroom erop.
+    const dWq = matrixMultiply(matrixTranspose(X), dQ);
+    const dWk = matrixMultiply(matrixTranspose(X), dK);
+    const dWv = matrixMultiply(matrixTranspose(X), dV);
+    if (!dWq || !dWk || !dWv) return nulls;
+
+    // 6. Foutstroom terug naar X: elke route (via Wq, Wk, Wv) draagt bij.
+    const dXq = matrixMultiply(dQ, matrixTranspose(weights.wq));
+    const dXk = matrixMultiply(dK, matrixTranspose(weights.wk));
+    const dXv = matrixMultiply(dV, matrixTranspose(weights.wv));
+    if (!dXq || !dXk || !dXv) return nulls;
+    const dX = addMatrices(addMatrices(dXq, dXk), dXv);
+    if (!dX) return nulls;
+
+    return { dWq, dWk, dWv, dX };
 }

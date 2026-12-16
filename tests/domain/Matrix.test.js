@@ -1,6 +1,6 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert';
-import { matrixMultiply, addVectors, matrixTranspose } from '../../src/domain/math/Matrix.js';
+import { matrixMultiply, addVectors, matrixTranspose, addMatrices } from '../../src/domain/math/Matrix.js';
 import { softmax } from '../../src/domain/math/Softmax.js';
 import { crossEntropyLoss, crossEntropyGradient } from '../../src/domain/model/Loss.js';
 
@@ -34,6 +34,19 @@ describe('Matrix (domain/math)', () => {
 
     test('matrixTranspose returns null for empty input', () => {
         assert.strictEqual(matrixTranspose([]), null);
+    });
+
+    test('addMatrices telt twee matrices element-wise op', () => {
+        const A = [[1, 2], [3, 4]];
+        const B = [[10, 20], [30, 40]];
+        // Expected: [[11, 22], [33, 44]]
+        assert.deepStrictEqual(addMatrices(A, B), [[11, 22], [33, 44]]);
+    });
+
+    test('addMatrices returns null bij een vorm-mismatch', () => {
+        const A = [[1, 2], [3, 4]];
+        const B = [[1, 2, 3], [4, 5, 6]]; // andere breedte
+        assert.strictEqual(addMatrices(A, B), null);
     });
 });
 

@@ -11,6 +11,7 @@
  *   - het vocabulaire (tokens, in volgorde),
  *   - de embeddings (token → vector), geleerd via backpropagation + SGD,
  *   - de gewichten W en bias b van de output-laag,
+ *   - de attention-gewichten Wq, Wk en Wv (één hoofd: [dModel × dModel] elk),
  *   - metadata (seed, epochs, learning rate, losses) voor reproduceerbaarheid.
  *
  * Gebruik: `train.js` slaat op via `saveTrainedModel` (na `npm run train`);
@@ -23,8 +24,17 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 
-/** Versie van het artifact-formaat: bump bij brekende wijzigingen in het schema. */
-const ARTIFACT_VERSION = 1;
+/**
+ * Versie van het artifact-formaat: bump bij brekende wijzigingen in het schema.
+ *
+ * GESCHIEDENIS:
+ *   v1 — embeddings + W/b (vóór de attention-laag).
+ *   v2 — plus attention-gewichten {wq, wk, wv}. Oude artifacts (v1) worden
+ *        AFGEWEZEN met een duidelijke fout + hertrain-hint: een model zonder
+ *        attention-gewichten kan de attention-stap niet uitvoeren, en
+ *        dubbele ondersteuning zou verborgen bugs geven.
+ */
+const ARTIFACT_VERSION = 2;
 
 /**
  * SLAAT HET GETRAINDE MODEL OP als menselijk leesbaar JSON-bestand.
@@ -40,11 +50,13 @@ const ARTIFACT_VERSION = 1;
  * @param {Map<string, number[]>} parts.embeddings - Token → embedding-vector.
  * @param {number[][]} parts.weights - Output-gewichten W [dModel × vocabSize].
  * @param {number[]} parts.bias - Output-bias b [vocabSize].
+ * @param {{wq: number[][], wk: number[][], wv: number[][]}} parts.attentionWeights -
+ *        Attention-gewichten, elk [dModel × dModel] (Attention.js).
  * @param {Object} [parts.metadata={}] - Vrije metadata (seed, losses, ...).
  * @returns {Promise<string>} Het pad waarnaar opgeslagen is.
  * @throws {Error} Als het model incomplete of inconsistent is.
  */
-export async function saveTrainedModel(filePath, { dModel, vocabulary, embeddings, weights, bias, metadata = {} }) {
+export async function saveTrainedModel(filePath, { dModel, vocabulary, embeddings, weights, bias, attentionWeights, metadata = {} }) {
     if (!(embeddings instanceof Map)) {
         throw new Error("Embeddings moeten een Map (token → vector) zijn bij het opslaan.");
     }
@@ -58,6 +70,7 @@ export async function saveTrainedModel(filePath, { dModel, vocabulary, embedding
         embeddings: Object.fromEntries(embeddings),
         weights,
         bias,
+        attentionWeights,
         metadata
     };
 
@@ -123,6 +136,9 @@ function validateArtifact(artifact, label) {
         throw fail('leeg of geen object');
     }
     if (artifact.version !== ARTIFACT_VERSION) {
+        if (artifact.version === 1) {
+            throw fail("version 1 (uit de tijd vóór de attention-laag) wordt niet meer ondersteund — hertrain met `npm run train`");
+        }
         throw fail(`verwachte artifact-versie ${ARTIFACT_VERSION}, kreeg ${artifact.version}`);
     }
 
@@ -153,5 +169,19 @@ function validateArtifact(artifact, label) {
     }
     if (!Array.isArray(bias) || bias.length !== vocabulary.length) {
         throw fail(`bias (b) moet lengte ${vocabulary.length} hebben`);
+    }
+
+    // Attention-gewichten (v2+): {wq, wk, wv}, elk een vierkante matrix
+    // [dModel × dModel] — precies de vorm die Attention.js verwacht.
+    const { attentionWeights } = artifact;
+    if (!attentionWeights || typeof attentionWeights !== 'object' || Array.isArray(attentionWeights)) {
+        throw fail('attentionWeights (Wq, Wk, Wv) ontbreekt of is geen object');
+    }
+    for (const name of ['wq', 'wk', 'wv']) {
+        const matrix = attentionWeights[name];
+        if (!Array.isArray(matrix) || matrix.length !== dModel ||
+            !matrix.every(row => Array.isArray(row) && row.length === dModel)) {
+            throw fail(`attention-gewicht '${name}' moet een matrix [${dModel} × ${dModel}] zijn`);
+        }
     }
 }
