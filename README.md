@@ -31,7 +31,7 @@ De pipeline doorloopt zeven stappen, die je terugvindt in de domein-laag:
 | 1 | Tekst → tokens (BPE-tokenizer leert uit een corpus) | `domain/tokenizer/BpeTokenizer.js` |
 | 2 | Tokens → vectoren (embeddings, 64 dimensies) | `domain/model/Embedding.js` |
 | 3 | Posities → sinusgolfvectoren | `domain/model/PositionalEncoder.js` |
-| 4 | Embedding + positie-vector optellen → input X | `domain/math/Matrix.js` (`addVectors`) |
+| 4 | Embedding + positie-vector optellen → input X | `domain/model/InputTensor.js` |
 | 5 | X → ruwe scores (logits) via matrixvermenigvuldiging | `domain/model/LLMModel.js` |
 | 6 | Scores → waarschijnlijkheden (softmax) | `domain/math/Softmax.js` |
 | 7 | Beoordeling: cross-entropy loss | `domain/model/Loss.js` |
@@ -84,6 +84,7 @@ neural-js/
 │   │   ├── model/
 │   │   │   ├── Embedding.js     ← Stap 2: token → embedding-vector
 │   │   │   ├── PositionalEncoder.js ← Stap 3: positie-encoding
+│   │   │   ├── InputTensor.js   ← Stap 4: X = E + PE (input-tensor)
 │   │   │   ├── LLMModel.js      ← Stap 4-6: forward pass
 │   │   │   ├── Loss.js          ← Stap 7: cross-entropy (ML-concept)
 │   │   │   └── Backpropagation.js ← Gradiënten dW, db, dX (backprop)
@@ -102,6 +103,7 @@ neural-js/
     ├── domain/
     │   ├── BpeTokenizer.test.js
     │   ├── PositionalEncoder.test.js
+    │   ├── InputTensor.test.js
     │   ├── Matrix.test.js
     │   ├── Backpropagation.test.js ← Numerieke gradient-check (centrale differenties)
     │   ├── SGD.test.js

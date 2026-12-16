@@ -15,7 +15,7 @@
  * segment geld: input is tokens [t₀ … tₙ₋₂], het model voorspelt op elke
  * positie i het token tᵢ₊₁. Dus: "geven de eerste n tokens, wat volgt er?"
  *
- * WAAROM EMDDEDINGS ÉN W/B TRAINEN? X = embedding + PE, en PE is constant.
+ * WAAROM EMBEDDINGS ÉN W/B TRAINEN? X = embedding + PE, en PE is constant.
  * De foutstroom dX uit backpropagation stroomt dus volledig terug naar de
  * embeddings: het model leert zowel de *betekenis-representatie* per token
  * (embeddings) als de *mapping naar scores* (W, b). Woorden in dezelfde
@@ -32,12 +32,12 @@
 import { BPETokenizer } from '../domain/tokenizer/BpeTokenizer.js';
 import { createPositionalEncoding } from '../domain/model/PositionalEncoder.js';
 import { initializeEmbeddingMatrix } from '../domain/model/Embedding.js';
+import { generateInputTensor } from '../domain/model/InputTensor.js';
 import { LLMModel } from '../domain/model/LLMModel.js';
 import { computeGradients } from '../domain/model/Backpropagation.js';
 import { crossEntropyLoss } from '../domain/model/Loss.js';
 import { sgdUpdateMatrix, sgdUpdateVector } from '../domain/optimizer/SGD.js';
 import { createRng } from '../domain/math/random.js';
-import { generateInputTensor } from './TrainingPipeline.js';
 
 /**
  * Splits de ruwe corpus-tekst op `[EOS]` en tokeniseert elk segment.
@@ -147,10 +147,13 @@ export function trainModel({
 
         for (const { inputTokens, targetIndices } of trainingData) {
             // [Vooruit] X = E + PE (embeddings veranderen per epoch — dus per
-            // epoch opnieuw bouwen), dan logits → softmax.
-            const inputX = generateInputTensor(inputTokens, embeddings, peMatrix);
-            if (!inputX) {
-                console.error("❌ Fout: input-tensor kon niet gegenereerd worden.");
+            // epoch opnieuw bouwen), dan logits → softmax. Het domein gooit
+            // bij ongeldige invoer; de use case beslist hoe te reageren.
+            let inputX;
+            try {
+                inputX = generateInputTensor(inputTokens, embeddings, peMatrix);
+            } catch (err) {
+                console.error(`❌ Fout: input-tensor kon niet gegenereerd worden: ${err.message}`);
                 return { initialLoss: NaN, finalLoss: NaN, testLoss: NaN, lossHistory: [], tokenSequence: [], model: null, embeddings: null };
             }
             const { probabilities } = model.forwardPass(inputX);
@@ -261,8 +264,10 @@ function evaluateNextTokenLoss(model, embeddings, peMatrix, tokens, tokenizer) {
 
     const inputTokens = tokens.slice(0, tokens.length - 1);
     const allTargets = tokens.slice(1).map(token => tokenizer.getTokenIndex(token));
-    const inputX = generateInputTensor(inputTokens, embeddings, peMatrix);
-    if (!inputX) {
+    let inputX;
+    try {
+        inputX = generateInputTensor(inputTokens, embeddings, peMatrix);
+    } catch {
         return { loss: NaN, positions: 0 };
     }
     const { probabilities } = model.forwardPass(inputX);

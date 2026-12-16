@@ -7,7 +7,7 @@
  *   [Stap 1] Tekst → tokens          (domain/tokenizer/BpeTokenizer.js)
  *   [Stap 2] Tokens → vectoren        (domain/model/Embedding.js)
  *   [Stap 3] Posities-info toevoegen  (domain/model/PositionalEncoder.js)
- *   [Stap 4] Input + PE → X-vector    (domain/math/Matrix.js: addVectors)
+ *   [Stap 4] Input + PE → X-vector    (domain/model/InputTensor.js)
  *   [Stap 5] X → logit-scores         (domain/model/LLMModel.js)
  *   [Stap 6] Scores → waarschijnlijkheden (domain/math/Softmax.js)
  *   [Stap 7] Beoordeling: hoe goed was de voorspelling? (domain/model/Loss.js)
@@ -20,45 +20,9 @@
 import { BPETokenizer } from '../domain/tokenizer/BpeTokenizer.js';
 import { createPositionalEncoding } from '../domain/model/PositionalEncoder.js';
 import { initializeEmbeddingMatrix } from '../domain/model/Embedding.js';
+import { generateInputTensor } from '../domain/model/InputTensor.js';
 import { LLMModel } from '../domain/model/LLMModel.js';
-import { addVectors } from '../domain/math/Matrix.js';
 import { crossEntropyLoss } from '../domain/model/Loss.js';
-
-/**
- * Bouwt de input-tensor X op: per token de embedding + de positie-encoding.
- *
- * Wordt gebruikt door ZOWEL de demo-pipeline (runPipeline) als de training
- * loop (TrainingLoop.js) — vandaar dat deze functie hier gedeeld is.
- *
- * @param {string[]} tokenSequence - De tokenreeks uit de tokenizer.
- * @param {Map<string, number[]>} embeddingMatrix - Token → embedding-vector.
- * @param {number[][]} positionalEncodingMatrix - PE-matrix [maxLen x dModel].
- * @returns {number[][]|null} Input-matrix [sequentie-lengte x dModel], of null bij fout.
- */
-export function generateInputTensor(tokenSequence, embeddingMatrix, positionalEncodingMatrix) {
-    if (tokenSequence.length > positionalEncodingMatrix.length) {
-        console.error("Fout: Sequentie is langer dan MaxSeqLen.");
-        return null;
-    }
-
-    const inputTensorX = [];
-    for (let i = 0; i < tokenSequence.length; i++) {
-        const token = tokenSequence[i];
-        const embeddingVector = embeddingMatrix.get(token);
-        const peVector = positionalEncodingMatrix[i];
-
-        if (!embeddingVector || !peVector) {
-            console.error(`Token '${token}' niet gevonden in vocabulary.`);
-            return null;
-        }
-
-        // CRUCIAAL: gebruik de domein-math-module voor element-wise optellen (E + PE)
-        const combinedVector = addVectors(embeddingVector, peVector);
-        if (combinedVector === null) return null; // Foutafhandeling van Matrix.js
-        inputTensorX.push(combinedVector);
-    }
-    return inputTensorX;
-}
 
 /**
  * Voert de volledige mini-LLM-pipeline uit op de gegeven corpus en testtekst.
@@ -88,12 +52,14 @@ export function runPipeline({ corpus, testText, dModel = 64, maxSequenceLength =
     const embeddingMatrix = initializeEmbeddingMatrix(vocabulary, dModel);
     const positionalEncodingMatrix = createPositionalEncoding(maxSequenceLength, dModel);
 
-    // 3. Genereren van de Input Tensor X (E + PE)
+    // 3. Genereren van de Input Tensor X (E + PE). Het domein gooit bij
+    //    ongeldige invoer; de applicatielaag beslist hoe te reageren.
     console.log("\n--- Input Voorbereiding ---");
-    const inputTensorX = generateInputTensor(tokenSequence, embeddingMatrix, positionalEncodingMatrix);
-
-    if (!inputTensorX) {
-        console.log("❌ Fout: Pipeline kon niet voltooid worden door tokenisatie- of vocabulairefouten.");
+    let inputTensorX;
+    try {
+        inputTensorX = generateInputTensor(tokenSequence, embeddingMatrix, positionalEncodingMatrix);
+    } catch (err) {
+        console.error(`❌ Fout: input-tensor kon niet gegenereerd worden: ${err.message}`);
         return { loss: NaN, tokenSequence };
     }
 
